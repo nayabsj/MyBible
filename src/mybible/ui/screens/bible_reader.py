@@ -1,0 +1,297 @@
+"""Bible reader: book/chapter navigation beside the chapter text."""
+
+from __future__ import annotations
+
+from typing import Callable
+
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+    QSplitter, QTabBar, QVBoxLayout, QWidget,
+)
+
+from mybible.application.bible_reader import BibleReaderService
+from mybible.application.reference_parser import parse_reference
+from mybible.domain.bible import BibleBook, BibleReference, BibleVerse
+from mybible.ui.components.verse_view import LABEL_ROLE, LINKED_ROLE, VERSE_ROLE, VerseListWidget
+
+
+def ghost_button(text: str, tooltip: str, on_click: Callable[[], object] | None = None) -> QPushButton:
+    button = QPushButton(text)
+    button.setProperty("variant", "ghost")
+    button.setToolTip(tooltip)
+    button.setAccessibleName(tooltip)
+    if on_click is not None:
+        button.clicked.connect(lambda _=False: on_click())
+    return button
+
+
+class BibleReaderWidget(QWidget):
+    verse_selected = Signal(BibleReference)
+    selection_changed = Signal(tuple)  # contiguous BibleReference ranges
+    chapter_changed = Signal(str, int)  # book_id, chapter
+
+    def __init__(
+        self,
+        service: BibleReaderService,
+        parent: QWidget | None = None,
+        linked_verses: Callable[[str, int], set[int]] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._service = service
+        self._linked_verses = linked_verses
+        self._books: list[BibleBook] = []
+        self.book_id: str | None = None
+        self.chapter: int | None = None
+        self.showing_results = False
+
+        self.translation_combo = QComboBox()
+        self.testament_tabs = QTabBar()
+        self.testament_tabs.addTab("구약")
+        self.testament_tabs.addTab("신약")
+        self.book_list = QListWidget()
+        self.chapter_list = QListWidget()
+        self.chapter_list.setViewMode(QListWidget.ViewMode.IconMode)
+        self.chapter_list.setMovement(QListWidget.Movement.Static)
+        self.chapter_list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.chapter_list.setGridSize(QSize(44, 38))
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("구절(벧후 1:7) 또는 검색어")
+        self.title_label = QLabel()
+        self.title_label.setProperty("role", "title")
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status_label = QLabel()
+        self.status_label.setProperty("role", "secondary")
+        self.verse_list = VerseListWidget()
+        self.previous_button = ghost_button("◀", "이전 장 (Alt+←)", lambda: self.step_chapter(-1))
+        self.next_button = ghost_button("▶", "다음 장 (Alt+→)", lambda: self.step_chapter(1))
+        self._build_ui()
+
+        self.translation_combo.currentIndexChanged.connect(lambda _: self._show_chapter(self.book_id, self.chapter))
+        self.testament_tabs.currentChanged.connect(lambda _: self._fill_books())
+        self.book_list.itemClicked.connect(lambda item: self._show_chapter(item.data(VERSE_ROLE), 1))
+        self.book_list.itemActivated.connect(lambda item: self._show_chapter(item.data(VERSE_ROLE), 1))
+        self.chapter_list.itemClicked.connect(lambda item: self._show_chapter(self.book_id, item.data(VERSE_ROLE)))
+        self.chapter_list.itemActivated.connect(lambda item: self._show_chapter(self.book_id, item.data(VERSE_ROLE)))
+        self.search_input.returnPressed.connect(lambda: self.submit_query(self.search_input.text()))
+        self.verse_list.currentItemChanged.connect(self._emit_selected_verse)
+        self.verse_list.itemSelectionChanged.connect(lambda: self.selection_changed.emit(self.selected_references()))
+        self.verse_list.itemClicked.connect(self._open_result)
+        self.verse_list.itemActivated.connect(self._open_result)
+        for keys, step in (("Alt+Left", -1), ("Alt+Right", 1)):
+            QShortcut(QKeySequence(keys), self, lambda step=step: self.step_chapter(step))
+        self.reload()
+
+    def _build_ui(self) -> None:
+        self.navigator = QWidget()
+        nav = QVBoxLayout(self.navigator)
+        nav.setContentsMargins(8, 8, 8, 8)
+        nav.addWidget(self.translation_combo)
+        nav.addWidget(self.testament_tabs)
+        nav.addWidget(self.book_list, 3)
+        nav.addWidget(self.chapter_list, 2)
+
+        text = QWidget()
+        layout = QVBoxLayout(text)
+        layout.setContentsMargins(16, 8, 16, 8)
+        layout.setSpacing(8)
+        self.toolbar = QHBoxLayout()
+        self.toolbar.addWidget(self.search_input, 1)
+        self.toolbar.addWidget(self.previous_button)
+        self.toolbar.addWidget(self.next_button)
+        self.view_toolbar = QHBoxLayout()
+        self.view_toolbar.addStretch()
+        self.view_toolbar.addWidget(ghost_button("가−", "본문 글자 작게", lambda: self.change_font_size(-1)))
+        self.view_toolbar.addWidget(ghost_button("가+", "본문 글자 크게", lambda: self.change_font_size(1)))
+        layout.addLayout(self.toolbar)
+        layout.addLayout(self.view_toolbar)
+        layout.addWidget(self.title_label)
+        layout.addWidget(self.status_label)
+        layout.addWidget(self.verse_list, 1)
+
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.addWidget(self.navigator)
+        self.splitter.addWidget(text)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([200, 600])
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.splitter)
+
+    # -- navigation -----------------------------------------------------
+    def reload(self) -> None:
+        self.translation_combo.blockSignals(True)
+        self.translation_combo.clear()
+        for translation in self._service.translations():
+            self.translation_combo.addItem(translation.name, translation.translation_id)
+        self.translation_combo.blockSignals(False)
+        self._books = list(self._service.books())
+        book_id = self.book_id or (self._books[0].book_id if self._books else None)
+        self._show_chapter(book_id, self.chapter or 1)
+
+    def go_to(self, book_id: str, chapter: int, verse: int | None = None, end_verse: int | None = None) -> None:
+        self._show_chapter(book_id, chapter)
+        if verse is None or self.book_id != book_id or self.chapter != chapter:
+            return
+        first = None
+        for row in range(self.verse_list.count()):
+            item = self.verse_list.item(row)
+            if item.data(VERSE_ROLE).reference.overlaps(verse, end_verse or verse):
+                if first is None:
+                    first = item
+                    self.verse_list.setCurrentItem(item)
+                item.setSelected(True)
+        if first is not None:
+            self.verse_list.scrollToItem(first, VerseListWidget.ScrollHint.PositionAtCenter)
+
+    def step_chapter(self, step: int) -> None:
+        """Move one chapter, crossing into the neighbouring book at either end."""
+        translation_id = self.translation_combo.currentData()
+        if not (translation_id and self.book_id):
+            return
+        chapters = list(self._service.chapters(translation_id, self.book_id))
+        if self.chapter in chapters:
+            index = chapters.index(self.chapter) + step
+            if 0 <= index < len(chapters):
+                self._show_chapter(self.book_id, chapters[index])
+                return
+        index = next((i for i, book in enumerate(self._books) if book.book_id == self.book_id), 0) + step
+        while 0 <= index < len(self._books):
+            chapters = list(self._service.chapters(translation_id, self._books[index].book_id))
+            if chapters:
+                self._show_chapter(self._books[index].book_id, chapters[0 if step > 0 else -1])
+                return
+            index += step
+
+    def submit_query(self, query: str) -> None:
+        translation_id = self.translation_combo.currentData()
+        if not (translation_id and query.strip()):
+            return
+        parsed = parse_reference(query, self._books)
+        if parsed is not None:
+            if parsed.chapter in self._service.chapters(translation_id, parsed.book_id):
+                self.go_to(parsed.book_id, parsed.chapter, parsed.verse, parsed.end_verse)
+            else:
+                self.status_label.setText(f"없는 장입니다: {query.strip()}")
+            return
+        verses = self._service.search(translation_id, query)
+        self.showing_results = True
+        self.verse_list.clear()
+        self.title_label.setText(f"‘{query.strip()}’ 검색")
+        limit = " (처음 200개만 표시)" if len(verses) >= 200 else ""
+        self.status_label.setText(f"{len(verses)}건{limit}" if verses else "검색 결과가 없습니다. 다른 검색어를 입력하세요.")
+        for verse in verses:
+            reference = verse.reference
+            label = f"{self.book_name(reference.book_id)[:4]} {reference.chapter}:{reference.verse_label}"
+            self._add_verse(verse, label)
+
+    # -- display ---------------------------------------------------------
+    def book_name(self, book_id: str) -> str:
+        return next((book.name_ko for book in self._books if book.book_id == book_id), book_id)
+
+    def format_reference(self, reference: BibleReference) -> str:
+        end = f"-{reference.end_verse}" if reference.end_verse else ""
+        return f"{self.book_name(reference.book_id)} {reference.chapter}:{reference.verse}{end}"
+
+    def selected_references(self) -> tuple[BibleReference, ...]:
+        if self.showing_results:
+            return ()
+        ranges: list[tuple[BibleVerse, int]] = []
+        for row in range(self.verse_list.count()):
+            item = self.verse_list.item(row)
+            if not item.isSelected():
+                continue
+            verse: BibleVerse = item.data(VERSE_ROLE)
+            if ranges and verse.reference.verse == ranges[-1][1] + 1:
+                ranges[-1] = (ranges[-1][0], verse.reference.last_verse)
+            else:
+                ranges.append((verse, verse.reference.last_verse))
+        return tuple(
+            BibleReference(r.translation_id, r.book_id, r.chapter, r.verse, end if end > r.verse else None)
+            for r, end in ((verse.reference, end) for verse, end in ranges)
+        )
+
+    def verse_texts(self, reference: BibleReference) -> list[BibleVerse]:
+        verses = self._service.verses(reference.translation_id, reference.book_id, reference.chapter)
+        return [v for v in verses if v.reference.overlaps(reference.verse, reference.last_verse)]
+
+    def change_font_size(self, step: int) -> None:
+        self.verse_list.set_font_size(self.verse_list.font_size + step)
+
+    def refresh_links(self) -> None:
+        if self.showing_results or self._linked_verses is None or self.chapter is None:
+            return
+        linked = self._linked_verses(self.book_id, self.chapter)
+        for row in range(self.verse_list.count()):
+            item = self.verse_list.item(row)
+            reference = item.data(VERSE_ROLE).reference
+            is_linked = any(reference.overlaps(number, number) for number in linked)
+            item.setData(LINKED_ROLE, is_linked)
+            item.setToolTip("연결된 QT가 있습니다" if is_linked else "")
+
+    def _add_verse(self, verse: BibleVerse, label: str | None = None) -> None:
+        item = QListWidgetItem(f"{verse.reference.verse_label}  {verse.text}")
+        item.setData(VERSE_ROLE, verse)
+        item.setData(LABEL_ROLE, label)
+        self.verse_list.addItem(item)
+
+    def _fill_books(self) -> None:
+        testament = "old" if self.testament_tabs.currentIndex() == 0 else "new"
+        self.book_list.clear()
+        for book in self._books:
+            if book.testament != testament:
+                continue
+            item = QListWidgetItem(book.name_ko)
+            item.setData(VERSE_ROLE, book.book_id)
+            self.book_list.addItem(item)
+            if book.book_id == self.book_id:
+                self.book_list.setCurrentItem(item)
+
+    def _show_chapter(self, book_id: str | None, chapter: int | None) -> None:
+        translation_id = self.translation_combo.currentData()
+        chapters = list(self._service.chapters(translation_id, book_id)) if translation_id and book_id else []
+        self.showing_results = False
+        self.book_id = book_id
+        self.chapter = (chapter if chapter in chapters else chapters[0]) if chapters else None
+
+        book = next((b for b in self._books if b.book_id == book_id), None)
+        if book is not None:
+            self.testament_tabs.blockSignals(True)
+            self.testament_tabs.setCurrentIndex(0 if book.testament == "old" else 1)
+            self.testament_tabs.blockSignals(False)
+        self._fill_books()
+        self.chapter_list.clear()
+        for number in chapters:
+            item = QListWidgetItem(str(number))
+            item.setData(VERSE_ROLE, number)
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.chapter_list.addItem(item)
+            if number == self.chapter:
+                self.chapter_list.setCurrentItem(item)
+
+        self.verse_list.clear()
+        self.previous_button.setEnabled(bool(chapters))
+        self.next_button.setEnabled(bool(chapters))
+        if self.chapter is None:
+            self.title_label.setText("")
+            self.status_label.setText("허가된 성경 데이터가 아직 없습니다. ‘데이터 → 성경 본문 설치’에서 설치하세요.")
+            return
+        verses = self._service.verses(translation_id, book_id, self.chapter)
+        self.title_label.setText(f"{self.book_name(book_id)} {self.chapter}장")
+        self.status_label.setText(f"{len(verses)}절")
+        for verse in verses:
+            self._add_verse(verse)
+        self.refresh_links()
+        self.verse_list.scrollToTop()
+        self.chapter_changed.emit(book_id, self.chapter)
+
+    def _emit_selected_verse(self, item: QListWidgetItem | None) -> None:
+        if item is not None and not self.showing_results:
+            verse: BibleVerse = item.data(VERSE_ROLE)
+            self.verse_selected.emit(verse.reference)
+
+    def _open_result(self, item: QListWidgetItem) -> None:
+        if self.showing_results:
+            reference = item.data(VERSE_ROLE).reference
+            self.go_to(reference.book_id, reference.chapter, reference.verse)

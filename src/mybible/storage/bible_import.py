@@ -1,0 +1,137 @@
+"""Private, user-initiated installation of Bible archives.
+
+Archives are read in place: their text is never copied into the source tree or
+sent to a network service.  Three regular notations are understood: merged
+verses (``18-19``), a verse continued after a paragraph break (no verse number),
+and the Psalter's book titles.  Anything else is reported, never guessed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import sqlite3
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from mybible.domain.bible import BibleTranslation
+from mybible.errors import BibleImportValidationError
+from mybible.storage.database import SQLiteDatabase
+
+_LINE = re.compile(r"^(?P<abbr>[가-힣]+)(?P<chapter>\d+):(?P<verse>\d+)(?:-(?P<end>\d+))?\s+(?P<text>.+)$")
+_CONTINUATION = re.compile(r"^(?P<abbr>[가-힣]+)(?P<chapter>\d+):(?!\d)\s*(?P<text>.+)$")
+_PSALM_BOOK = re.compile(r"^제[일이삼사오]권$")
+# The source puts a continuation's first word ahead of its section heading.
+_DISPLACED_WORD = re.compile(r"^(?P<word>[^<\s]+)\s+(?P<heading><[^<>]+>)\s*(?P<rest>.*)$")
+_FILENAME = re.compile(r"^(?P<testament>[12])-(?P<order>\d{2}).+\.txt$")
+_BOOKS = (
+    ("GEN", "창세기"), ("EXO", "출애굽기"), ("LEV", "레위기"), ("NUM", "민수기"), ("DEU", "신명기"),
+    ("JOS", "여호수아"), ("JDG", "사사기"), ("RUT", "룻기"), ("1SA", "사무엘상"), ("2SA", "사무엘하"),
+    ("1KI", "열왕기상"), ("2KI", "열왕기하"), ("1CH", "역대상"), ("2CH", "역대하"), ("EZR", "에스라"),
+    ("NEH", "느헤미야"), ("EST", "에스더"), ("JOB", "욥기"), ("PSA", "시편"), ("PRO", "잠언"),
+    ("ECC", "전도서"), ("SNG", "아가"), ("ISA", "이사야"), ("JER", "예레미야"), ("LAM", "예레미야애가"),
+    ("EZK", "에스겔"), ("DAN", "다니엘"), ("HOS", "호세아"), ("JOL", "요엘"), ("AMO", "아모스"),
+    ("OBA", "오바댜"), ("JON", "요나"), ("MIC", "미가"), ("NAM", "나훔"), ("HAB", "하박국"),
+    ("ZEP", "스바냐"), ("HAG", "학개"), ("ZEC", "스가랴"), ("MAL", "말라기"), ("MAT", "마태복음"),
+    ("MRK", "마가복음"), ("LUK", "누가복음"), ("JHN", "요한복음"), ("ACT", "사도행전"), ("ROM", "로마서"),
+    ("1CO", "고린도전서"), ("2CO", "고린도후서"), ("GAL", "갈라디아서"), ("EPH", "에베소서"),
+    ("PHP", "빌립보서"), ("COL", "골로새서"), ("1TH", "데살로니가전서"), ("2TH", "데살로니가후서"),
+    ("1TI", "디모데전서"), ("2TI", "디모데후서"), ("TIT", "디도서"), ("PHM", "빌레몬서"),
+    ("HEB", "히브리서"), ("JAS", "야고보서"), ("1PE", "베드로전서"), ("2PE", "베드로후서"),
+    ("1JN", "요한일서"), ("2JN", "요한이서"), ("3JN", "요한삼서"), ("JUD", "유다서"), ("REV", "요한계시록"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class BibleImportReport:
+    archive_hash: str
+    files: int
+    verses: int
+    errors: tuple[str, ...]
+
+    @property
+    def complete(self) -> bool:
+        return not self.errors
+
+
+class BibleArchiveInstaller:
+    def __init__(self, database: SQLiteDatabase) -> None:
+        self._database = database
+
+    def inspect(self, archive_path: Path) -> tuple[BibleImportReport, list[tuple[str, int, int, int | None, str]]]:
+        archive_path = Path(archive_path)
+        with archive_path.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        rows: list[tuple[str, int, int, int | None, str]] = []
+        errors: list[str] = []
+        with zipfile.ZipFile(archive_path) as archive:
+            entries = [entry for entry in archive.infolist() if entry.filename.endswith(".txt")]
+            for entry in entries:
+                match = _FILENAME.match(Path(entry.filename).name)
+                if not match:
+                    errors.append(f"{entry.filename}: unsupported filename")
+                    continue
+                index = int(match["order"]) - 1 + (39 if match["testament"] == "2" else 0)
+                if not 0 <= index < len(_BOOKS):
+                    errors.append(f"{entry.filename}: invalid canonical order")
+                    continue
+                book_id, _ = _BOOKS[index]
+                content = archive.read(entry).decode("cp949")
+                book_start, pending = len(rows), ""
+                for line_number, line in enumerate(content.splitlines(), start=1):
+                    if not line.strip():
+                        continue
+                    verse = _LINE.match(line)
+                    if verse is not None:
+                        start = int(verse["verse"])
+                        end = int(verse["end"]) if verse["end"] else None
+                        if end is None or end > start:
+                            rows.append((book_id, int(verse["chapter"]), start, end, pending + verse["text"]))
+                            pending = ""
+                            continue
+                    elif continued := _CONTINUATION.match(line):
+                        chapter, text = int(continued["chapter"]), continued["text"].strip()
+                        if _PSALM_BOOK.match(text):
+                            pending = f"<{text}> "
+                            continue
+                        if len(rows) > book_start and rows[-1][1] == chapter:
+                            if displaced := _DISPLACED_WORD.match(text):
+                                text = f"{displaced['heading']} {displaced['word']} {displaced['rest']}"
+                            rows[-1] = (*rows[-1][:4], f"{rows[-1][4].rstrip()} {text}")
+                            continue
+                    errors.append(f"{entry.filename}:{line_number}: unsupported verse reference")
+        return BibleImportReport(digest, len(entries), len(rows), tuple(errors)), rows
+
+    def install(self, archive_path: Path, translation: BibleTranslation, *, confirm_rights: bool, allow_partial: bool = False) -> BibleImportReport:
+        if not confirm_rights:
+            raise PermissionError("Import requires explicit confirmation that the user may use this Bible text.")
+        self._database.migrate()
+        report, rows = self.inspect(archive_path)
+        if report.errors and not allow_partial:
+            raise BibleImportValidationError(f"Archive has {len(report.errors)} invalid rows; no data was installed.")
+        with self._database.connection() as connection:
+            self._upsert_books(connection)
+            connection.execute("DELETE FROM bible_verses WHERE translation_id = ?", (translation.translation_id,))
+            connection.execute(
+                """INSERT INTO bible_translations (translation_id, name, language_code, abbreviation, license_status, source_info, source_hash, is_complete)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(translation_id) DO UPDATE SET name=excluded.name, language_code=excluded.language_code,
+                abbreviation=excluded.abbreviation, license_status=excluded.license_status, source_info=excluded.source_info,
+                source_hash=excluded.source_hash, is_complete=excluded.is_complete""",
+                (translation.translation_id, translation.name, translation.language_code, translation.abbreviation,
+                 translation.license_status, translation.source_info, report.archive_hash, int(report.complete)),
+            )
+            connection.executemany(
+                "INSERT INTO bible_verses (translation_id, book_id, chapter, verse, verse_end, text) VALUES (?, ?, ?, ?, ?, ?)",
+                [(translation.translation_id, *row) for row in rows],
+            )
+        return report
+
+    @staticmethod
+    def _upsert_books(connection: sqlite3.Connection) -> None:
+        connection.executemany(
+            """INSERT INTO bible_books (book_id, canonical_order, name_ko, testament) VALUES (?, ?, ?, ?)
+            ON CONFLICT(book_id) DO UPDATE SET canonical_order=excluded.canonical_order, name_ko=excluded.name_ko, testament=excluded.testament""",
+            [(book_id, index, name, "old" if index <= 39 else "new") for index, (book_id, name) in enumerate(_BOOKS, start=1)],
+        )
