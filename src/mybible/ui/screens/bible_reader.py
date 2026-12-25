@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from mybible.application.bible_reader import BibleReaderService
 from mybible.application.reference_parser import parse_reference
 from mybible.domain.bible import BibleBook, BibleReference, BibleVerse
-from mybible.ui.components.verse_view import LABEL_ROLE, LINKED_ROLE, VERSE_ROLE, VerseListWidget
+from mybible.ui.components.verse_view import LABEL_ROLE, LINKED_ROLE, SPEAKING_ROLE, VERSE_ROLE, VerseListWidget
 
 
 def ghost_button(text: str, tooltip: str, on_click: Callable[[], object] | None = None) -> QPushButton:
@@ -45,6 +45,7 @@ class BibleReaderWidget(QWidget):
         self.book_id: str | None = None
         self.chapter: int | None = None
         self.showing_results = False
+        self._speaking: BibleReference | None = None
 
         self.translation_combo = QComboBox()
         self.testament_tabs = QTabBar()
@@ -147,22 +148,41 @@ class BibleReaderWidget(QWidget):
 
     def step_chapter(self, step: int) -> None:
         """Move one chapter, crossing into the neighbouring book at either end."""
+        if self.book_id and self.chapter:
+            neighbour = self.neighbour_chapter(self.book_id, self.chapter, step)
+            if neighbour:
+                self._show_chapter(*neighbour)
+
+    def neighbour_chapter(self, book_id: str, chapter: int, step: int) -> tuple[str, int] | None:
         translation_id = self.translation_combo.currentData()
-        if not (translation_id and self.book_id):
-            return
-        chapters = list(self._service.chapters(translation_id, self.book_id))
-        if self.chapter in chapters:
-            index = chapters.index(self.chapter) + step
+        if not translation_id:
+            return None
+        chapters = list(self._service.chapters(translation_id, book_id))
+        if chapter in chapters:
+            index = chapters.index(chapter) + step
             if 0 <= index < len(chapters):
-                self._show_chapter(self.book_id, chapters[index])
-                return
-        index = next((i for i, book in enumerate(self._books) if book.book_id == self.book_id), 0) + step
+                return book_id, chapters[index]
+        index = next((i for i, book in enumerate(self._books) if book.book_id == book_id), 0) + step
         while 0 <= index < len(self._books):
             chapters = list(self._service.chapters(translation_id, self._books[index].book_id))
             if chapters:
-                self._show_chapter(self._books[index].book_id, chapters[0 if step > 0 else -1])
-                return
+                return self._books[index].book_id, chapters[0 if step > 0 else -1]
             index += step
+        return None
+
+    def chapter_verses(self, book_id: str, chapter: int) -> list[BibleVerse]:
+        translation_id = self.translation_combo.currentData()
+        return list(self._service.verses(translation_id, book_id, chapter)) if translation_id else []
+
+    def mark_speaking(self, reference: BibleReference | None) -> None:
+        """Highlight the verse being read aloud, without changing the selection."""
+        self._speaking = reference
+        for row in range(self.verse_list.count()):
+            item = self.verse_list.item(row)
+            speaking = item.data(VERSE_ROLE).reference == reference
+            item.setData(SPEAKING_ROLE, speaking)
+            if speaking and not self.showing_results:
+                self.verse_list.scrollToItem(item)
 
     def submit_query(self, query: str) -> None:
         translation_id = self.translation_combo.currentData()
@@ -234,6 +254,7 @@ class BibleReaderWidget(QWidget):
         item = QListWidgetItem(f"{verse.reference.verse_label}  {verse.text}")
         item.setData(VERSE_ROLE, verse)
         item.setData(LABEL_ROLE, label)
+        item.setData(SPEAKING_ROLE, verse.reference == self._speaking)
         self.verse_list.addItem(item)
 
     def _fill_books(self) -> None:

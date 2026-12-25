@@ -87,6 +87,15 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     ),
     # Some translations print several verses as one unit, e.g. 18-19.
     6: ("ALTER TABLE bible_verses ADD COLUMN verse_end INTEGER CHECK (verse_end > verse)",),
+    7: (
+        """CREATE TABLE chapter_videos (
+            book_id TEXT NOT NULL,
+            chapter INTEGER NOT NULL CHECK (chapter > 0),
+            video_id TEXT NOT NULL,
+            start_seconds INTEGER NOT NULL DEFAULT 0 CHECK (start_seconds >= 0),
+            PRIMARY KEY (book_id, chapter)
+        )""",
+    ),
 }
 
 SCHEMA_VERSION = max(_MIGRATIONS, default=1)

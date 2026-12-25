@@ -14,6 +14,7 @@ from mybible.ui.themes.tokens import THEMES
 VERSE_ROLE = Qt.ItemDataRole.UserRole
 LABEL_ROLE = Qt.ItemDataRole.UserRole + 1
 LINKED_ROLE = Qt.ItemDataRole.UserRole + 2
+SPEAKING_ROLE = Qt.ItemDataRole.UserRole + 3
 
 MIN_FONT, DEFAULT_FONT, MAX_FONT = 16, 18, 26
 _PADDING = 8
@@ -67,6 +68,11 @@ class _VerseDelegate(QStyledItemDelegate):
             painter.fillRect(rect.left(), rect.top(), 3, rect.height(), QColor(colors["primary"]))
         elif option.state & QStyle.StateFlag.State_MouseOver:
             painter.fillRect(rect, QColor(colors["surface_muted"]))
+        if index.data(SPEAKING_ROLE):
+            tint = QColor(colors["accent"])
+            tint.setAlpha(45)
+            painter.fillRect(rect, tint)
+            painter.fillRect(rect.right() - 3, rect.top(), 3, rect.height(), QColor(colors["accent"]))
         # The number sits beside the first body line, below any leading heading.
         leading_heading = bool(split_headings(verse.text)[0][0])
         body_block = document.findBlockByNumber(1 if leading_heading else 0)

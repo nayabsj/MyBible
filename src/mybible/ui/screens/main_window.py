@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QSettings, Qt
+from PySide6.QtGui import QActionGroup, QKeySequence, QShortcut
+from PySide6.QtTextToSpeech import QTextToSpeech
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QLabel, QMainWindow, QMessageBox, QSplitter, QTabWidget, QVBoxLayout, QWidget
 
 from mybible.application.bible_reader import BibleReaderService
@@ -14,10 +15,13 @@ from mybible.errors import BackupError
 from mybible.storage.backup import BackupService
 from mybible.storage.bible_import import BibleArchiveInstaller
 from mybible.storage.qt_repository import QTRepository
+from mybible.storage.video_repository import VideoRepository
 from mybible.ui.components.verse_view import DEFAULT_FONT
 from mybible.ui.screens.bible_install import BibleInstallWidget
 from mybible.ui.screens.bible_reader import BibleReaderWidget, ghost_button
+from mybible.ui.screens.player import BiblePlayer
 from mybible.ui.screens.qt_panel import QTPanel
+from mybible.ui.screens.video_player import VideoPlayer, create_web_view
 from mybible.ui.themes import apply_theme
 
 
@@ -30,6 +34,9 @@ class MainWindow(QMainWindow):
         qt_repository: QTRepository | None = None,
         settings: QSettings | None = None,
         backup: BackupService | None = None,
+        speech: QTextToSpeech | None = None,
+        videos: VideoRepository | None = None,
+        view_factory=create_web_view,
     ) -> None:
         super().__init__()
         self.setWindowTitle("MyBible")
@@ -65,16 +72,25 @@ class MainWindow(QMainWindow):
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.reader)
-        self.splitter.addWidget(self.side_tabs)
+        self.side_column = QWidget()
+        side_layout = QVBoxLayout(self.side_column)
+        side_layout.setContentsMargins(0, 0, 0, 0)
+        side_layout.addWidget(self.side_tabs, 1)
+        self.splitter.addWidget(self.side_column)
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setSizes([1000, 440])
-        player = QLabel("♫  성경 낭독과 찬송 재생은 이후 단계에서 지원합니다.")
-        player.setProperty("role", "secondary")
+        self.player = BiblePlayer(self.reader, speech)
+        self.video: VideoPlayer | None = None
+        if videos is not None:
+            self.video = VideoPlayer(self.reader, videos, view_factory, before_play=self.player.stop)
+            side_layout.addWidget(self.video.screen)
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.addWidget(self.splitter, 1)
-        layout.addWidget(player)
+        if self.video is not None:
+            layout.addWidget(self.video)
+        layout.addWidget(self.player)
         self.setCentralWidget(central)
 
         self.navigator_button = ghost_button("☰", "성경 책/장 패널 접기·펼치기")
@@ -86,7 +102,7 @@ class MainWindow(QMainWindow):
         self.navigator_button.setChecked(True)
         self.side_button.setChecked(True)
         self.navigator_button.toggled.connect(self.reader.navigator.setVisible)
-        self.side_button.toggled.connect(self.side_tabs.setVisible)
+        self.side_button.toggled.connect(self._show_side)
         self.wide_button.toggled.connect(self.set_full_editor)
         self.reader.toolbar.insertWidget(0, self.navigator_button)
         for button in (self.wide_button, self.side_button, self.theme_button):
@@ -94,13 +110,7 @@ class MainWindow(QMainWindow):
         self.wide_button.setVisible(self.qt_panel is not None)
 
         QShortcut(QKeySequence("Ctrl+L"), self, self._focus_search)
-        if bible_installer is not None or backup is not None:
-            data_menu = self.menuBar().addMenu("데이터")
-            if bible_installer is not None:
-                data_menu.addAction("성경 본문 설치…", self._open_bible_installer)
-            if backup is not None:
-                data_menu.addAction("백업 만들기…", self.choose_backup)
-                data_menu.addAction("백업에서 복원…", self.choose_restore)
+        QShortcut(QKeySequence("Ctrl+P"), self, self.toggle_narration)
         if self.qt_panel is not None:
             menu = self.menuBar().addMenu("QT")
             menu.addAction("Quick QT", self.open_quick_qt)
@@ -108,7 +118,60 @@ class MainWindow(QMainWindow):
             new_action = menu.addAction("새 QT", self.new_qt)
             new_action.setShortcut(QKeySequence("Ctrl+N"))
             menu.addAction("Markdown 가져오기…", self.qt_panel.choose_import)
+        self._build_settings_menu()
+        self.set_narration("youtube" if self.video is not None else "windows")
         self._restore_settings()
+
+    def _build_settings_menu(self) -> None:
+        settings_menu = self.menuBar().addMenu("설정")
+        narration = settings_menu.addMenu("낭독 방식")
+        group = QActionGroup(self)
+        self.narration_actions = {}
+        for source, label in (("youtube", "YouTube (기본)"), ("windows", "Windows 음성 합성")):
+            action = narration.addAction(label, lambda source=source: self.set_narration(source))
+            action.setCheckable(True)
+            action.setEnabled(source != "youtube" or self.video is not None)
+            group.addAction(action)
+            self.narration_actions[source] = action
+        if self._bible_installer is None and self._backup is None:
+            return
+        data_menu = settings_menu.addMenu("데이터")
+        if self._bible_installer is not None:
+            data_menu.addAction("성경 본문 설치…", self._open_bible_installer)
+        if self._backup is not None:
+            data_menu.addAction("백업 만들기…", self.choose_backup)
+            data_menu.addAction("백업에서 복원…", self.choose_restore)
+
+    # -- narration -------------------------------------------------------------
+    def set_narration(self, source: str) -> None:
+        if self.video is None:
+            source = "windows"
+        elif source != "windows":
+            source = "youtube"
+        self.stop_narration()
+        self.narration = source
+        self.narration_actions[source].setChecked(True)
+        self.player.setVisible(source == "windows")
+        if self.video is not None:
+            self.video.setVisible(source == "youtube")
+
+    def toggle_narration(self) -> None:
+        (self.video if self.narration == "youtube" else self.player).toggle()
+
+    def stop_narration(self) -> None:
+        self.player.stop()
+        if self.video is not None:
+            self.video.stop()
+
+    def _show_side(self, visible: bool) -> None:
+        if not visible and self.video is not None:
+            self.video.stop()  # a hidden video must not keep playing
+        self.side_column.setVisible(visible)
+
+    def changeEvent(self, event) -> None:
+        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized() and getattr(self, "video", None):
+            self.video.stop()
+        super().changeEvent(event)
 
     # -- QT ---------------------------------------------------------------
     def open_quick_qt(self) -> None:
@@ -169,6 +232,7 @@ class MainWindow(QMainWindow):
     def restore_backup(self, path: Path) -> bool:
         if self.qt_panel is not None and not self.qt_panel.editor.confirm_discard():
             return False
+        self.stop_narration()
         try:
             report = self._backup.restore(path)
         except BackupError as error:
@@ -178,6 +242,8 @@ class MainWindow(QMainWindow):
             self.qt_panel.editor.new_document()
             self.qt_panel.list.refresh()
         self.reader.reload()
+        if self.video is not None:
+            self.video.refresh()
         self.statusBar().showMessage(f"복원 완료: QT {report.qts}개. 이전 데이터: {report.previous}")
         return True
 
@@ -208,6 +274,11 @@ class MainWindow(QMainWindow):
             return
         self.set_theme("dark" if settings.value("theme") == "dark" else "light")
         self.reader.verse_list.set_font_size(int(settings.value("font_size", DEFAULT_FONT)))
+        self.set_narration(settings.value("speech/source", "youtube"))
+        self.player.rate_combo.setCurrentIndex(int(settings.value("speech/rate", 1)))
+        self.player.continue_check.setChecked(settings.value("speech/continue") in (True, "true"))
+        if self.video is not None:
+            self.video.continue_check.setChecked(settings.value("video/continue", True) in (True, "true"))
         for key, widget in self._persisted_splitters():
             state = settings.value(key)
             if state:
@@ -221,6 +292,11 @@ class MainWindow(QMainWindow):
         if settings is None:
             return
         settings.setValue("theme", self.theme)
+        settings.setValue("speech/source", self.narration)
+        if self.video is not None:
+            settings.setValue("video/continue", self.video.continue_check.isChecked())
+        settings.setValue("speech/rate", self.player.rate_combo.currentIndex())
+        settings.setValue("speech/continue", self.player.continue_check.isChecked())
         settings.setValue("font_size", self.reader.verse_list.font_size)
         if not self.wide_button.isChecked():
             for key, widget in self._persisted_splitters():
@@ -239,6 +315,7 @@ class MainWindow(QMainWindow):
         if self.qt_panel is not None and not self.qt_panel.editor.confirm_discard():
             event.ignore()
             return
+        self.stop_narration()
         self._save_settings()
         self._auto_backup()
         super().closeEvent(event)
@@ -250,6 +327,7 @@ class MainWindow(QMainWindow):
         dialog.setWindowTitle("성경 본문 설치")
         dialog.resize(620, 360)
         widget = BibleInstallWidget(self._bible_installer, dialog)
+        widget.installed.connect(self.stop_narration)
         widget.installed.connect(self.reader.reload)
         layout = QVBoxLayout(dialog)
         layout.addWidget(widget)
