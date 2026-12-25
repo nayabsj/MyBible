@@ -15,9 +15,18 @@ VERSE_ROLE = Qt.ItemDataRole.UserRole
 LABEL_ROLE = Qt.ItemDataRole.UserRole + 1
 LINKED_ROLE = Qt.ItemDataRole.UserRole + 2
 SPEAKING_ROLE = Qt.ItemDataRole.UserRole + 3
+PARALLEL_ROLE = Qt.ItemDataRole.UserRole + 4  # (translation_id, text) shown for comparison
 
 MIN_FONT, DEFAULT_FONT, MAX_FONT = 16, 18, 26
 _PADDING = 8
+_COLUMN_GAP = 20
+_SIDE_BY_SIDE_WIDTH = 520  # narrower verse bodies stack the two translations
+
+
+def _body_html(translation_id: str, body: str) -> str:
+    html = escape(body)
+    # The KJV prints the words its translators supplied in italics.
+    return html.replace("[", "<i>").replace("]", "</i>") if translation_id == "KJV" else html
 
 
 class _VerseDelegate(QStyledItemDelegate):
@@ -25,8 +34,18 @@ class _VerseDelegate(QStyledItemDelegate):
         super().__init__(view)
         self._view = view
 
-    def _document(self, index: QModelIndex, width: int) -> tuple[QTextDocument, int]:
-        """Return the laid-out verse body and the width of the number column."""
+    def _text_document(self, html: str, width: int) -> QTextDocument:
+        document = QTextDocument()
+        font = QFont("Malgun Gothic")
+        font.setPixelSize(self._view.font_size)
+        document.setDefaultFont(font)
+        document.setDocumentMargin(0)
+        document.setHtml(html)
+        document.setTextWidth(max(width, 100))
+        return document
+
+    def _layout(self, index: QModelIndex, width: int):
+        """Lay out a verse: (body, comparison, comparison origin, number column width, height)."""
         verse: BibleVerse = index.data(VERSE_ROLE)
         colors = THEMES[self._view.theme]
         size = self._view.font_size
@@ -37,22 +56,40 @@ class _VerseDelegate(QStyledItemDelegate):
                 gap = size // 2 if html else 0
                 html += f"<p style='margin:{gap}px 0 {size // 2 + 4}px 0; font-weight:700; color:{colors['text_primary']}'>{escape(heading)}</p>"
             if body:
-                html += f"<p style='margin:0; line-height:150%; color:{colors['text_primary']}'>{escape(body)}</p>"
-        document = QTextDocument()
-        font = QFont("Malgun Gothic")
-        font.setPixelSize(size)
-        document.setDefaultFont(font)
-        document.setDocumentMargin(0)
-        document.setHtml(html)
-        document.setTextWidth(max(width - number_width - 2 * _PADDING, 100))
-        return document, number_width
+                html += f"<p style='margin:0; line-height:150%; color:{colors['text_primary']}'>{_body_html(verse.reference.translation_id, body)}</p>"
+        body_width = width - number_width - 2 * _PADDING
+        parallel = index.data(PARALLEL_ROLE)
+        if not parallel:
+            document = self._text_document(html, body_width)
+            return document, None, (0, 0), number_width, document.size().height()
+        translation_id, text = parallel
+        other_html = f"<p style='margin:0; line-height:150%; color:{colors['text_secondary']}'>{_body_html(translation_id, text)}</p>"
+        if body_width >= _SIDE_BY_SIDE_WIDTH:
+            column = (body_width - _COLUMN_GAP) // 2
+            document = self._text_document(html, column)
+            other = self._text_document(other_html, column)
+            origin = (column + _COLUMN_GAP, self._body_top(verse, document))
+            height = max(document.size().height(), origin[1] + other.size().height())
+        else:
+            document = self._text_document(html, body_width)
+            other = self._text_document(other_html, body_width)
+            origin = (0, document.size().height() + 2)
+            height = origin[1] + other.size().height()
+        return document, other, origin, number_width, height
+
+    @staticmethod
+    def _body_top(verse: BibleVerse, document: QTextDocument) -> float:
+        """Where the first body line starts, below any leading heading."""
+        leading_heading = bool(split_headings(verse.text)[0][0])
+        block = document.findBlockByNumber(1 if leading_heading else 0)
+        return document.documentLayout().blockBoundingRect(block).top()
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
         if index.data(VERSE_ROLE) is None:
             return super().sizeHint(option, index)
         width = self._view.viewport().width()
-        document, _ = self._document(index, width)
-        return QSize(width, int(document.size().height()) + _PADDING)
+        height = self._layout(index, width)[-1]
+        return QSize(width, int(height) + _PADDING)
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         verse: BibleVerse | None = index.data(VERSE_ROLE)
@@ -61,7 +98,7 @@ class _VerseDelegate(QStyledItemDelegate):
             return
         colors = THEMES[self._view.theme]
         rect = option.rect
-        document, number_width = self._document(index, rect.width())
+        document, other, origin, number_width, _ = self._layout(index, rect.width())
         painter.save()
         if option.state & QStyle.StateFlag.State_Selected:
             painter.fillRect(rect, QColor(colors["primary_subtle"]))
@@ -73,10 +110,7 @@ class _VerseDelegate(QStyledItemDelegate):
             tint.setAlpha(45)
             painter.fillRect(rect, tint)
             painter.fillRect(rect.right() - 3, rect.top(), 3, rect.height(), QColor(colors["accent"]))
-        # The number sits beside the first body line, below any leading heading.
-        leading_heading = bool(split_headings(verse.text)[0][0])
-        body_block = document.findBlockByNumber(1 if leading_heading else 0)
-        body_top = document.documentLayout().blockBoundingRect(body_block).top()
+        body_top = self._body_top(verse, document)
         top = rect.top() + _PADDING // 2
         font = QFont("Malgun Gothic")
         font.setPixelSize(max(self._view.font_size - 4, 12))
@@ -90,6 +124,9 @@ class _VerseDelegate(QStyledItemDelegate):
         painter.drawText(number_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, label)
         painter.translate(rect.left() + _PADDING + number_width, top)
         document.drawContents(painter)
+        if other is not None:
+            painter.translate(*origin)
+            other.drawContents(painter)
         painter.restore()
 
 

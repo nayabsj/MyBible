@@ -13,8 +13,8 @@ from PySide6.QtWidgets import (
 
 from mybible.application.bible_reader import BibleReaderService
 from mybible.application.reference_parser import parse_reference
-from mybible.domain.bible import BibleBook, BibleReference, BibleVerse
-from mybible.ui.components.verse_view import LABEL_ROLE, LINKED_ROLE, SPEAKING_ROLE, VERSE_ROLE, VerseListWidget
+from mybible.domain.bible import BibleBook, BibleReference, BibleVerse, split_headings
+from mybible.ui.components.verse_view import LABEL_ROLE, LINKED_ROLE, PARALLEL_ROLE, SPEAKING_ROLE, VERSE_ROLE, VerseListWidget
 
 
 def ghost_button(text: str, tooltip: str, on_click: Callable[[], object] | None = None) -> QPushButton:
@@ -48,6 +48,9 @@ class BibleReaderWidget(QWidget):
         self._speaking: BibleReference | None = None
 
         self.translation_combo = QComboBox()
+        self._translations = []
+        self.parallel_button = ghost_button("대조 보기", "다른 번역을 나란히 보기")
+        self.parallel_button.setCheckable(True)
         self.testament_tabs = QTabBar()
         self.testament_tabs.addTab("구약")
         self.testament_tabs.addTab("신약")
@@ -70,6 +73,7 @@ class BibleReaderWidget(QWidget):
         self._build_ui()
 
         self.translation_combo.currentIndexChanged.connect(lambda _: self._show_chapter(self.book_id, self.chapter))
+        self.parallel_button.toggled.connect(lambda _: self._show_chapter(self.book_id, self.chapter))
         self.testament_tabs.currentChanged.connect(lambda _: self._fill_books())
         self.book_list.itemClicked.connect(lambda item: self._show_chapter(item.data(VERSE_ROLE), 1))
         self.book_list.itemActivated.connect(lambda item: self._show_chapter(item.data(VERSE_ROLE), 1))
@@ -103,6 +107,7 @@ class BibleReaderWidget(QWidget):
         self.toolbar.addWidget(self.next_button)
         self.view_toolbar = QHBoxLayout()
         self.view_toolbar.addStretch()
+        self.view_toolbar.addWidget(self.parallel_button)
         self.view_toolbar.addWidget(ghost_button("가−", "본문 글자 작게", lambda: self.change_font_size(-1)))
         self.view_toolbar.addWidget(ghost_button("가+", "본문 글자 크게", lambda: self.change_font_size(1)))
         layout.addLayout(self.toolbar)
@@ -122,11 +127,15 @@ class BibleReaderWidget(QWidget):
 
     # -- navigation -----------------------------------------------------
     def reload(self) -> None:
+        current = self.translation_combo.currentData()
         self.translation_combo.blockSignals(True)
         self.translation_combo.clear()
-        for translation in self._service.translations():
+        self._translations = list(self._service.translations())
+        for translation in self._translations:
             self.translation_combo.addItem(translation.name, translation.translation_id)
+        self.translation_combo.setCurrentIndex(max(self.translation_combo.findData(current), 0))
         self.translation_combo.blockSignals(False)
+        self.parallel_button.setVisible(len(self._translations) > 1)
         self._books = list(self._service.books())
         book_id = self.book_id or (self._books[0].book_id if self._books else None)
         self._show_chapter(book_id, self.chapter or 1)
@@ -171,7 +180,11 @@ class BibleReaderWidget(QWidget):
         return None
 
     def chapter_verses(self, book_id: str, chapter: int) -> list[BibleVerse]:
-        translation_id = self.translation_combo.currentData()
+        """Verses to read aloud: the Korean text whenever one is installed."""
+        translation_id = next(
+            (t.translation_id for t in self._translations if t.language_code == "ko"),
+            self.translation_combo.currentData(),
+        )
         return list(self._service.verses(translation_id, book_id, chapter)) if translation_id else []
 
     def mark_speaking(self, reference: BibleReference | None) -> None:
@@ -179,7 +192,7 @@ class BibleReaderWidget(QWidget):
         self._speaking = reference
         for row in range(self.verse_list.count()):
             item = self.verse_list.item(row)
-            speaking = item.data(VERSE_ROLE).reference == reference
+            speaking = self._is_spoken(item.data(VERSE_ROLE).reference, reference)
             item.setData(SPEAKING_ROLE, speaking)
             if speaking and not self.showing_results:
                 self.verse_list.scrollToItem(item)
@@ -204,7 +217,10 @@ class BibleReaderWidget(QWidget):
         for verse in verses:
             reference = verse.reference
             label = f"{self.book_name(reference.book_id)[:4]} {reference.chapter}:{reference.verse_label}"
-            self._add_verse(verse, label)
+            chapter = list(self._service.verses(translation_id, reference.book_id, reference.chapter))
+            texts = self._parallel_texts(chapter)
+            parallel = next((text for v, text in zip(chapter, texts) if v.reference == reference), None)
+            self._add_verse(verse, label, parallel)
 
     # -- display ---------------------------------------------------------
     def book_name(self, book_id: str) -> str:
@@ -250,11 +266,39 @@ class BibleReaderWidget(QWidget):
             item.setData(LINKED_ROLE, is_linked)
             item.setToolTip("연결된 QT가 있습니다" if is_linked else "")
 
-    def _add_verse(self, verse: BibleVerse, label: str | None = None) -> None:
+    @staticmethod
+    def _is_spoken(shown: BibleReference, spoken: BibleReference | None) -> bool:
+        """The same place counts, whichever translation is on screen."""
+        return spoken is not None and (shown.book_id, shown.chapter) == (spoken.book_id, spoken.chapter) and shown.overlaps(spoken.verse, spoken.verse)
+
+    def _parallel_texts(self, verses: list[BibleVerse]) -> list[tuple[str, str] | None]:
+        """Pair one chapter's verses with another translation; none of its verses is dropped."""
+        nothing: list[tuple[str, str] | None] = [None] * len(verses)
+        current = self.translation_combo.currentData()
+        other = next((t.translation_id for t in self._translations if t.translation_id != current), None)
+        if not (self.parallel_button.isChecked() and verses and other):
+            return nothing
+        first = verses[0].reference
+        grouped: list[list[BibleVerse]] = [[] for _ in verses]
+        for verse in self._service.verses(other, first.book_id, first.chapter):
+            row = max((i for i, v in enumerate(verses) if v.reference.verse <= verse.reference.verse), default=0)
+            grouped[row].append(verse)
+        texts: list[tuple[str, str] | None] = []
+        for mine, theirs in zip(verses, grouped):
+            numbered = len(theirs) > 1 or any(v.reference.verse != mine.reference.verse for v in theirs)
+            text = " ".join(
+                (f"{v.reference.verse_label} " if numbered else "") + " ".join(body for _, body in split_headings(v.text) if body)
+                for v in theirs
+            )
+            texts.append((other, text) if text else None)
+        return texts
+
+    def _add_verse(self, verse: BibleVerse, label: str | None = None, parallel: tuple[str, str] | None = None) -> None:
         item = QListWidgetItem(f"{verse.reference.verse_label}  {verse.text}")
         item.setData(VERSE_ROLE, verse)
         item.setData(LABEL_ROLE, label)
-        item.setData(SPEAKING_ROLE, verse.reference == self._speaking)
+        item.setData(SPEAKING_ROLE, self._is_spoken(verse.reference, self._speaking))
+        item.setData(PARALLEL_ROLE, parallel)
         self.verse_list.addItem(item)
 
     def _fill_books(self) -> None:
@@ -301,8 +345,8 @@ class BibleReaderWidget(QWidget):
         verses = self._service.verses(translation_id, book_id, self.chapter)
         self.title_label.setText(f"{self.book_name(book_id)} {self.chapter}장")
         self.status_label.setText(f"{len(verses)}절")
-        for verse in verses:
-            self._add_verse(verse)
+        for verse, parallel in zip(verses, self._parallel_texts(list(verses))):
+            self._add_verse(verse, parallel=parallel)
         self.refresh_links()
         self.verse_list.scrollToTop()
         self.chapter_changed.emit(book_id, self.chapter)

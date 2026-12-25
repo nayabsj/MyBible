@@ -16,7 +16,7 @@ class SQLiteBibleRepository:
         with self._database.connection() as connection:
             rows = connection.execute(
                 "SELECT translation_id, name, language_code, abbreviation, license_status, source_info "
-                "FROM bible_translations ORDER BY name"
+                "FROM bible_translations ORDER BY language_code <> 'ko', name"
             ).fetchall()
         return [BibleTranslation(**dict(row)) for row in rows]
 
@@ -54,7 +54,7 @@ class SQLiteBibleRepository:
             rows = connection.execute(
                 "SELECT v.book_id, v.chapter, v.verse, v.verse_end, v.text FROM bible_verses v "
                 "JOIN bible_books b ON b.book_id = v.book_id "
-                "WHERE v.translation_id = ? AND instr(v.text, ?) > 0 "
+                "WHERE v.translation_id = ? AND instr(lower(replace(replace(v.text, '[', ''), ']', '')), lower(?)) > 0 "
                 "ORDER BY b.canonical_order, v.chapter, v.verse LIMIT ?",
                 (translation_id, query, limit),
             ).fetchall()

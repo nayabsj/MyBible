@@ -43,6 +43,24 @@ _BOOKS = (
 )
 
 
+_ENGLISH_NAMES = (
+    "Genesis,Exodus,Leviticus,Numbers,Deuteronomy,Joshua,Judges,Ruth,1 Samuel,2 Samuel,1 Kings,2 Kings,"
+    "1 Chronicles,2 Chronicles,Ezra,Nehemiah,Esther,Job,Psalm,Proverbs,Ecclesiastes,Song of Solomon,Isaiah,"
+    "Jeremiah,Lamentations,Ezekiel,Daniel,Hosea,Joel,Amos,Obadiah,Jonah,Micah,Nahum,Habakkuk,Zephaniah,"
+    "Haggai,Zechariah,Malachi,Matthew,Mark,Luke,John,Acts,Romans,1 Corinthians,2 Corinthians,Galatians,"
+    "Ephesians,Philippians,Colossians,1 Thessalonians,2 Thessalonians,1 Timothy,2 Timothy,Titus,Philemon,"
+    "Hebrews,James,1 Peter,2 Peter,1 John,2 John,3 John,Jude,Revelation"
+).split(",")
+_ENGLISH_IDS = {name: book_id for name, (book_id, _) in zip(_ENGLISH_NAMES, _BOOKS)}
+# "Genesis 1:1<tab>In the beginning ..."; square brackets mark words the translators supplied.
+_TAB_LINE = re.compile(r"^(?P<book>.+?) (?P<chapter>\d+):(?P<verse>\d+)\t(?P<text>.+)$")
+
+KJV = BibleTranslation(
+    "KJV", "King James Version", "en", "KJV", "public-domain",
+    "Pure Cambridge Edition text file (BibleProtector.com); Crown rights apply in the UK",
+)
+
+
 @dataclass(frozen=True, slots=True)
 class BibleImportReport:
     archive_hash: str
@@ -110,6 +128,35 @@ class BibleArchiveInstaller:
         report, rows = self.inspect(archive_path)
         if report.errors and not allow_partial:
             raise BibleImportValidationError(f"Archive has {len(report.errors)} invalid rows; no data was installed.")
+        self._store(translation, rows, report)
+        return report
+
+    def install_kjv(self, path: Path) -> BibleImportReport:
+        """Install the public-domain KJV from a one-verse-per-line text file."""
+        content = Path(path).read_bytes()
+        rows: list[tuple[str, int, int, int | None, str]] = []
+        errors: list[str] = []
+        seen: set[tuple[str, int, int]] = set()
+        for line_number, line in enumerate(content.decode("utf-8-sig").splitlines(), start=1):
+            match = _TAB_LINE.match(line)
+            book_id = _ENGLISH_IDS.get(match["book"]) if match else None
+            if book_id is None:
+                if line.strip() and (rows or match):  # a title may precede the first verse
+                    errors.append(f"line {line_number}: unsupported verse")
+                continue
+            key = (book_id, int(match["chapter"]), int(match["verse"]))
+            if key in seen:
+                errors.append(f"line {line_number}: duplicate verse")
+            seen.add(key)
+            rows.append((*key, None, match["text"].strip()))
+        report = BibleImportReport(hashlib.sha256(content).hexdigest(), 1, len(rows), tuple(errors))
+        if errors or {row[0] for row in rows} != set(_ENGLISH_IDS.values()):
+            raise BibleImportValidationError("KJV 전권 텍스트 파일이 아닙니다. 아무것도 설치하지 않았습니다.")
+        self._database.migrate()
+        self._store(KJV, rows, report)
+        return report
+
+    def _store(self, translation: BibleTranslation, rows, report: BibleImportReport) -> None:
         with self._database.connection() as connection:
             self._upsert_books(connection)
             connection.execute("DELETE FROM bible_verses WHERE translation_id = ?", (translation.translation_id,))
@@ -126,7 +173,6 @@ class BibleArchiveInstaller:
                 "INSERT INTO bible_verses (translation_id, book_id, chapter, verse, verse_end, text) VALUES (?, ?, ?, ?, ?, ?)",
                 [(translation.translation_id, *row) for row in rows],
             )
-        return report
 
     @staticmethod
     def _upsert_books(connection: sqlite3.Connection) -> None:

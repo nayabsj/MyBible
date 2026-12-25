@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QLabel, QMainW
 
 from mybible.application.bible_reader import BibleReaderService
 from mybible.application.qt import QTService
-from mybible.errors import BackupError
+from mybible.errors import BackupError, BibleImportValidationError
 from mybible.storage.backup import BackupService
 from mybible.storage.bible_import import BibleArchiveInstaller
 from mybible.storage.qt_repository import QTRepository
@@ -138,6 +138,7 @@ class MainWindow(QMainWindow):
         data_menu = settings_menu.addMenu("데이터")
         if self._bible_installer is not None:
             data_menu.addAction("성경 본문 설치…", self._open_bible_installer)
+            data_menu.addAction("KJV 본문 설치…", self.choose_kjv)
         if self._backup is not None:
             data_menu.addAction("백업 만들기…", self.choose_backup)
             data_menu.addAction("백업에서 복원…", self.choose_restore)
@@ -283,6 +284,9 @@ class MainWindow(QMainWindow):
             state = settings.value(key)
             if state:
                 widget.restoreState(state)
+        combo = self.reader.translation_combo
+        combo.setCurrentIndex(max(combo.findData(settings.value("reader/translation")), 0))
+        self.reader.parallel_button.setChecked(settings.value("reader/parallel") in (True, "true"))
         book_id, chapter = settings.value("book_id"), settings.value("chapter")
         if book_id and chapter:
             self.reader.go_to(book_id, int(chapter))
@@ -301,6 +305,8 @@ class MainWindow(QMainWindow):
         if not self.wide_button.isChecked():
             for key, widget in self._persisted_splitters():
                 settings.setValue(key, widget.saveState())
+        settings.setValue("reader/translation", self.reader.translation_combo.currentData())
+        settings.setValue("reader/parallel", self.reader.parallel_button.isChecked())
         if self.reader.chapter is not None:
             settings.setValue("book_id", self.reader.book_id)
             settings.setValue("chapter", self.reader.chapter)
@@ -319,6 +325,22 @@ class MainWindow(QMainWindow):
         self._save_settings()
         self._auto_backup()
         super().closeEvent(event)
+
+    def choose_kjv(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "KJV 텍스트 파일 선택", "", "텍스트 파일 (*.txt)")
+        if path:
+            self.install_kjv(Path(path))
+
+    def install_kjv(self, path: Path) -> bool:
+        try:
+            report = self._bible_installer.install_kjv(path)
+        except (BibleImportValidationError, OSError, UnicodeDecodeError) as error:
+            QMessageBox.warning(self, "KJV 설치 실패", str(error))
+            return False
+        self.stop_narration()
+        self.reader.reload()
+        self.statusBar().showMessage(f"KJV {report.verses:,}절을 설치했습니다. ‘대조 보기’로 함께 볼 수 있습니다.")
+        return True
 
     def _open_bible_installer(self) -> None:
         if self._bible_installer is None:
