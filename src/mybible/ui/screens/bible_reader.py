@@ -27,6 +27,8 @@ def ghost_button(text: str, tooltip: str, on_click: Callable[[], object] | None 
         button.clicked.connect(lambda _=False: on_click())
     return button
 
+_ENGLISH_EDITIONS = {"KJV": "en", "NIV": "niv"}
+
 
 class BibleReaderWidget(QWidget):
     verse_selected = Signal(BibleReference)
@@ -52,6 +54,10 @@ class BibleReaderWidget(QWidget):
         self._translations = []
         self.parallel_button = ghost_button("대조 보기", "다른 번역을 나란히 보기")
         self.parallel_button.setCheckable(True)
+        # Which translation to compare with; only needed when there is a choice.
+        self.parallel_combo = QComboBox()
+        self.parallel_combo.setToolTip("대조할 번역")
+        self.parallel_combo.setVisible(False)
         self.testament_tabs = QTabBar()
         self.testament_tabs.addTab("구약")
         self.testament_tabs.addTab("신약")
@@ -73,8 +79,11 @@ class BibleReaderWidget(QWidget):
         self.next_button = ghost_button("▶", "다음 장 (Alt+→)", lambda: self.step_chapter(1))
         self._build_ui()
 
+        self.translation_combo.currentIndexChanged.connect(lambda _: self._offer_parallel())
         self.translation_combo.currentIndexChanged.connect(lambda _: self._show_chapter(self.book_id, self.chapter))
         self.parallel_button.toggled.connect(lambda _: self._show_chapter(self.book_id, self.chapter))
+        self.parallel_button.toggled.connect(lambda _: self._offer_parallel())
+        self.parallel_combo.currentIndexChanged.connect(lambda _: self._show_chapter(self.book_id, self.chapter))
         self.testament_tabs.currentChanged.connect(lambda _: self._fill_books())
         self.book_list.itemClicked.connect(lambda item: self._show_chapter(item.data(VERSE_ROLE), 1))
         self.book_list.itemActivated.connect(lambda item: self._show_chapter(item.data(VERSE_ROLE), 1))
@@ -93,6 +102,8 @@ class BibleReaderWidget(QWidget):
         self.navigator = QWidget()
         nav = QVBoxLayout(self.navigator)
         nav.setContentsMargins(8, 8, 8, 8)
+        # Wide enough for the longest translation name, or the year at its end is cut off.
+        self.translation_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         nav.addWidget(self.translation_combo)
         nav.addWidget(self.testament_tabs)
         nav.addWidget(self.book_list, 3)
@@ -109,6 +120,7 @@ class BibleReaderWidget(QWidget):
         self.view_toolbar = QHBoxLayout()
         self.view_toolbar.addStretch()
         self.view_toolbar.addWidget(self.parallel_button)
+        self.view_toolbar.addWidget(self.parallel_combo)
         self.view_toolbar.addWidget(ghost_button("가−", "본문 글자 작게", lambda: self.change_font_size(-1)))
         self.view_toolbar.addWidget(ghost_button("가+", "본문 글자 크게", lambda: self.change_font_size(1)))
         layout.addLayout(self.toolbar)
@@ -136,7 +148,10 @@ class BibleReaderWidget(QWidget):
             self.translation_combo.addItem(translation.name, translation.translation_id)
         self.translation_combo.setCurrentIndex(max(self.translation_combo.findData(current), 0))
         self.translation_combo.blockSignals(False)
+        # The panel may not be dragged narrower than the longest translation name.
+        self.navigator.setMinimumWidth(self.translation_combo.sizeHint().width() + 16)
         self.parallel_button.setVisible(len(self._translations) > 1)
+        self._offer_parallel()
         self._books = list(self._service.books())
         book_id = self.book_id or (self._books[0].book_id if self._books else None)
         self._show_chapter(book_id, self.chapter or 1)
@@ -189,16 +204,23 @@ class BibleReaderWidget(QWidget):
         return next((t.language_code for t in self._translations if t.translation_id == translation_id), "ko")
 
     def edition(self) -> str:
-        """Which narration videos belong to the text on screen."""
-        return "en" if self.language_of(self.translation_combo.currentData()) == "en" else "ko"
+        """Which narration videos belong to the text on screen; empty if there are none.
+
+        An English recording reads one translation's text, so English ones are told apart by translation.
+        """
+        translation_id = self.translation_combo.currentData()
+        if translation_id in _ENGLISH_EDITIONS:
+            return _ENGLISH_EDITIONS[translation_id]
+        return "ko" if self.language_of(translation_id) == "ko" else ""
 
     def books(self) -> list[BibleBook]:
         return list(self._books)
 
-    def chapters_of(self, language: str, book_id: str) -> list[int]:
-        """Chapter numbers of a book, from that language's text when it is installed."""
+    def chapters_of(self, edition: str, book_id: str) -> list[int]:
+        """Chapter numbers of a book, from that edition's text when it is installed."""
         translation_id = next(
-            (t.translation_id for t in self._translations if t.language_code == language),
+            (t.translation_id for t in self._translations
+             if _ENGLISH_EDITIONS.get(t.translation_id, t.language_code) == edition),
             self.translation_combo.currentData(),
         )
         return list(self._service.chapters(translation_id, book_id)) if translation_id else []
@@ -301,8 +323,7 @@ class BibleReaderWidget(QWidget):
     def _parallel_texts(self, verses: list[BibleVerse]) -> list[tuple[str, str] | None]:
         """Pair one chapter's verses with another translation; none of its verses is dropped."""
         nothing: list[tuple[str, str] | None] = [None] * len(verses)
-        current = self.translation_combo.currentData()
-        other = next((t.translation_id for t in self._translations if t.translation_id != current), None)
+        other = self.parallel_combo.currentData()
         if not (self.parallel_button.isChecked() and verses and other):
             return nothing
         first = verses[0].reference
@@ -319,6 +340,24 @@ class BibleReaderWidget(QWidget):
             )
             texts.append((other, text) if text else None)
         return texts
+
+    def set_parallel_translation(self, translation_id: str | None) -> None:
+        index = self.parallel_combo.findData(translation_id)
+        if index >= 0:
+            self.parallel_combo.setCurrentIndex(index)
+
+    def _offer_parallel(self) -> None:
+        """List the translations other than the one on screen, keeping the choice if possible."""
+        current = self.translation_combo.currentData()
+        chosen = self.parallel_combo.currentData()
+        self.parallel_combo.blockSignals(True)
+        self.parallel_combo.clear()
+        for translation in self._translations:
+            if translation.translation_id != current:
+                self.parallel_combo.addItem(translation.abbreviation, translation.translation_id)
+        self.parallel_combo.setCurrentIndex(max(self.parallel_combo.findData(chosen), 0))
+        self.parallel_combo.blockSignals(False)
+        self.parallel_combo.setVisible(self.parallel_button.isChecked() and self.parallel_combo.count() > 1)
 
     def _add_verse(self, verse: BibleVerse, label: str | None = None, parallel: tuple[str, str] | None = None) -> None:
         item = QListWidgetItem(f"{verse.reference.verse_label}  {verse.text}")

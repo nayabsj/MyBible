@@ -83,3 +83,20 @@ def test_english_search_works_from_the_korean_screen(qtbot, tmp_path: Path) -> N
         assert not reader.showing_results and reader.translation_combo.currentData() == "KRV"
         assert [ref.verse for ref in reader.selected_references()] == [2], typed
 
+
+
+def test_third_translation_can_be_compared_and_has_its_own_videos(qtbot, tmp_path: Path) -> None:
+    repository = _installed(tmp_path)
+    database = SQLiteDatabase(tmp_path / "db.sqlite3")
+    BibleArchiveInstaller(database).install_niv(_kjv_file(tmp_path))
+    reader = BibleReaderWidget(BibleReaderService(repository))
+    qtbot.addWidget(reader)
+
+    reader.parallel_button.setChecked(True)
+    reader.set_parallel_translation("NIV")
+    assert reader.verse_list.item(0).data(PARALLEL_ROLE)[0] == "NIV" and reader.edition() == "ko"
+
+    reader.translation_combo.setCurrentIndex(reader.translation_combo.findData("NIV"))
+    assert reader.edition() == "niv"
+    assert reader.parallel_combo.currentData() != "NIV"
+    assert reader.verse_list.item(0).data(PARALLEL_ROLE)[0] == reader.parallel_combo.currentData()

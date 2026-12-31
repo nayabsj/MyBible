@@ -115,7 +115,7 @@ class VideoPlayer(QWidget):
     def refresh(self) -> None:
         video = self.current()
         self._offer_continue()
-        self.link_button.setEnabled(self._reader.chapter is not None)
+        self.link_button.setEnabled(self._reader.chapter is not None and bool(self._reader.edition()))
         self.unlink_button.setEnabled(video is not None)
         self.play_button.setText("■ 정지" if self.playing else "▶ 낭독")
         if self.playing:
@@ -124,9 +124,13 @@ class VideoPlayer(QWidget):
         elif self._reader.chapter is None:
             self.now_label.setText("")
         else:
-            state = "영상 연결됨" if video else "연결된 영상이 없습니다"
             title = self._title(self._reader.book_id, self._reader.chapter)
-            self.now_label.setText(f"{title} ({EDITIONS[self._reader.edition()]}) · {state}")
+            edition = self._reader.edition()
+            if edition:
+                state = "영상 연결됨" if video else "연결된 영상이 없습니다"
+                self.now_label.setText(f"{title} ({EDITIONS[edition]}) · {state}")
+            else:
+                self.now_label.setText(f"{title} · 이 번역은 낭독 영상이 없습니다 (설정에서 Windows 음성 합성 사용)")
 
     def _follow(self, book_id: str, chapter: int) -> None:
         """While playing, move to the video of the chapter the reader opens.
@@ -268,6 +272,8 @@ class VideoPlayer(QWidget):
         """Link the open chapter to a video; return a message if the input is unusable."""
         if self._reader.chapter is None:
             return "연결할 장을 먼저 여세요."
+        if not self._reader.edition():
+            return "이 번역에는 낭독 영상을 연결할 수 없습니다."
         link = read_link(url, start)
         if isinstance(link, str):
             return link
@@ -284,7 +290,7 @@ class VideoPlayer(QWidget):
             self.refresh()
 
     def choose_link(self) -> None:
-        if self._reader.chapter is None:
+        if self._reader.chapter is None or not self._reader.edition():
             return
         dialog = QDialog(self)
         title = self._title(self._reader.book_id, self._reader.chapter)

@@ -73,7 +73,7 @@ class VideoManagerDialog(QDialog):
             editor.addWidget(widget)
         self.restore_button = ghost_button("기본값 복원", "영상 연결을 기본값으로 되돌리기", lambda: None)
         menu = QMenu(self.restore_button)
-        for label, depth in (("선택한 장", 3), ("선택한 책", 2), ("선택한 성경 전체", 1), ("전체 (개역개정 + KJV)", 0)):
+        for label, depth in (("선택한 장", 3), ("선택한 책", 2), ("선택한 성경 전체", 1), ("전체 (모든 성경)", 0)):
             menu.addAction(label, lambda depth=depth: self.restore(depth))
         self.restore_button.setMenu(menu)
         self.export_button = ghost_button("기본 데이터로 내보내기…", "배포용: 지금의 연결 전체를 새 기본값으로 만들고 파일로 저장", self.export_defaults)

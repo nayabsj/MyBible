@@ -77,3 +77,21 @@ def test_restoring_an_old_backup_keeps_the_content(tmp_path: Path, monkeypatch) 
 
     assert videos.defaults()[("ko", "GEN", 1)].video_id == "zzzzzzzzzzz"
     assert videos.get("GEN", 1).video_id == "abcdefghijk"  # the old link comes back as the user's
+
+
+def test_video_tables_limited_to_two_editions_are_rebuilt(tmp_path: Path) -> None:
+    database = SQLiteDatabase(tmp_path / "user.db")
+    database.migrate()
+    limited = "(edition TEXT NOT NULL CHECK (edition IN ('ko', 'en')), book_id TEXT NOT NULL, chapter INTEGER NOT NULL, video_id TEXT, start_seconds INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (edition, book_id, chapter))"
+    with database.connection() as connection:
+        for name in ("content.chapter_videos", "main.user_videos"):
+            connection.execute(f"DROP TABLE {name}")
+            connection.execute(f"CREATE TABLE {name} {limited}")
+            connection.execute(f"INSERT INTO {name} VALUES ('en', 'GEN', 1, 'abcdefghijk', 5)")
+
+    database.migrate()
+
+    with database.connection() as connection:
+        for name in ("chapter_videos", "user_videos"):
+            connection.execute(f"INSERT INTO {name} VALUES ('niv', 'GEN', 1, 'abcdefghijk', 0)")
+            assert connection.execute(f"SELECT count(*) FROM {name}").fetchone()[0] == 2

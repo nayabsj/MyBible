@@ -19,6 +19,7 @@ from mybible.errors import DatabaseMigrationError
 
 CONTENT_FILE = "content.db"
 _SPLIT_VERSION = 10  # content moved out of the user database
+_EDITION_CHECK = " CHECK (edition IN ('ko', 'en'))"
 
 _INITIAL_SCHEMA = """
 CREATE TABLE schema_version (
@@ -148,7 +149,7 @@ _CONTENT_SCHEMA = (
         FOREIGN KEY (translation_id) REFERENCES bible_translations(translation_id),
         FOREIGN KEY (book_id) REFERENCES bible_books(book_id))""",
     """CREATE TABLE IF NOT EXISTS content.chapter_videos (
-        edition TEXT NOT NULL CHECK (edition IN ('ko', 'en')), book_id TEXT NOT NULL,
+        edition TEXT NOT NULL, book_id TEXT NOT NULL,
         chapter INTEGER NOT NULL CHECK (chapter > 0), video_id TEXT NOT NULL,
         start_seconds INTEGER NOT NULL DEFAULT 0 CHECK (start_seconds >= 0),
         PRIMARY KEY (edition, book_id, chapter))""",
@@ -164,7 +165,7 @@ _CONTENT_SCHEMA = (
 # replaces that hymn's whole video list, and hides the hymn if the list is empty.
 _USER_OVERRIDES = (
     """CREATE TABLE user_videos (
-        edition TEXT NOT NULL CHECK (edition IN ('ko', 'en')), book_id TEXT NOT NULL,
+        edition TEXT NOT NULL, book_id TEXT NOT NULL,
         chapter INTEGER NOT NULL CHECK (chapter > 0), video_id TEXT,
         start_seconds INTEGER NOT NULL DEFAULT 0 CHECK (start_seconds >= 0),
         PRIMARY KEY (edition, book_id, chapter))""",
@@ -272,6 +273,32 @@ class SQLiteDatabase:
         with self.connection() as connection:
             for statement in _CONTENT_SCHEMA:
                 connection.execute(statement)
+        self._allow_any_edition()
+
+    def _allow_any_edition(self) -> None:
+        """Rebuild video tables that only accept the first two editions.
+
+        Looked at on every start, since a content file may come from elsewhere.
+        """
+        connection = self.connect()
+        try:
+            connection.isolation_level = None  # the transaction is written out below
+            for schema, table in (("content", "chapter_videos"), ("main", "user_videos")):
+                row = connection.execute(
+                    f"SELECT sql FROM {schema}.sqlite_master WHERE type = 'table' AND name = ?", (table,)
+                ).fetchone()
+                sql = row["sql"] if row else ""
+                if _EDITION_CHECK not in sql:
+                    continue
+                columns = sql[sql.index("("):].replace(_EDITION_CHECK, "")
+                connection.execute("BEGIN IMMEDIATE")
+                connection.execute(f"CREATE TABLE {schema}.rebuilt {columns}")
+                connection.execute(f"INSERT INTO {schema}.rebuilt SELECT * FROM {schema}.{table}")
+                connection.execute(f"DROP TABLE {schema}.{table}")
+                connection.execute(f"ALTER TABLE {schema}.rebuilt RENAME TO {table}")
+                connection.execute("COMMIT")
+        finally:
+            connection.close()  # an unfinished transaction is rolled back
 
     def _open(self) -> sqlite3.Connection:
         self._path.parent.mkdir(parents=True, exist_ok=True)

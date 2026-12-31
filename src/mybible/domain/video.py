@@ -6,8 +6,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
-# Each edition has its own videos; the key is the language of the text on screen.
-EDITIONS = {"ko": "개역개정", "en": "KJV"}
+# Narration videos are recorded per text, so each of these has its own.
+EDITIONS = {"ko": "개역개정", "en": "KJV", "niv": "NIV"}
 _VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _UNITS = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$")
 

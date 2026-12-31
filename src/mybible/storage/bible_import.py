@@ -59,6 +59,10 @@ KJV = BibleTranslation(
     "KJV", "King James Version", "en", "KJV", "public-domain",
     "Pure Cambridge Edition text file (BibleProtector.com); Crown rights apply in the UK",
 )
+NIV = BibleTranslation(
+    "NIV", "New International Ver. (1984)", "en", "NIV (1984)", "user-installed",
+    "NIV 1984 © International Bible Society; user-provided file",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +137,16 @@ class BibleArchiveInstaller:
 
     def install_kjv(self, path: Path) -> BibleImportReport:
         """Install the public-domain KJV from a one-verse-per-line text file."""
+        return self._install_lines(path, KJV)
+
+    def install_niv(self, path: Path) -> BibleImportReport:
+        """Install a personally supplied NIV in the same one-verse-per-line form.
+
+        ``tools/niv_pdf_to_text.py`` makes such a file from a PDF.
+        """
+        return self._install_lines(path, NIV)
+
+    def _install_lines(self, path: Path, translation: BibleTranslation) -> BibleImportReport:
         content = Path(path).read_bytes()
         rows: list[tuple[str, int, int, int | None, str]] = []
         errors: list[str] = []
@@ -151,9 +165,9 @@ class BibleArchiveInstaller:
             rows.append((*key, None, match["text"].strip()))
         report = BibleImportReport(hashlib.sha256(content).hexdigest(), 1, len(rows), tuple(errors))
         if errors or {row[0] for row in rows} != set(_ENGLISH_IDS.values()):
-            raise BibleImportValidationError("KJV 전권 텍스트 파일이 아닙니다. 아무것도 설치하지 않았습니다.")
+            raise BibleImportValidationError(f"{translation.abbreviation} 전권 텍스트 파일이 아닙니다. 아무것도 설치하지 않았습니다.")
         self._database.migrate()
-        self._store(KJV, rows, report)
+        self._store(translation, rows, report)
         return report
 
     def _store(self, translation: BibleTranslation, rows, report: BibleImportReport) -> None:
