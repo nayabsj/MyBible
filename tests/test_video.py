@@ -279,3 +279,15 @@ def test_finished_video_turns_to_the_next_chapter(qtbot, tmp_path: Path) -> None
     video.play()
     video.view.titleChanged.emit("ended:3")
     assert window.reader.chapter == 1 and video.playing is None
+
+
+def test_a_video_that_cannot_be_played_says_so(qtbot, tmp_path: Path) -> None:
+    window = _window(qtbot, tmp_path)
+    video = window.video
+    assert video.link("https://youtu.be/abcdefghijk") is None
+    video.play()
+    assert "onError" in video.view.html
+    video.view.titleChanged.emit("error:0:150")  # an earlier page's report
+    assert video.playing is not None
+    video.view.titleChanged.emit(f"error:{video._token}:5")
+    assert video.playing is None and "재생할 수 없습니다 (YouTube 오류 5)" in video.now_label.text()

@@ -20,13 +20,15 @@ from mybible.storage.database import SQLiteDatabase
 from mybible.storage.legacy import adopt_legacy_database
 from mybible.ui.screens.main_window import MainWindow
 from mybible.ui.screens.player import create_speech_engine
+from mybible.ui.screens.web_view import prepare_web_view
 from mybible.ui.themes import apply_theme
 
 
 def main() -> int:
-    application = QApplication(sys.argv)
     paths = AppPaths.default()
     paths.ensure_directories()
+    prepare_web_view(paths.root / "webview2")  # before the application object
+    application = QApplication(sys.argv)
     database = SQLiteDatabase(paths.database)
     adopt_legacy_database(database, paths.backups)
     database.migrate()

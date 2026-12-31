@@ -10,8 +10,6 @@ from typing import Callable
 
 from PySide6.QtCore import QUrl
 from PySide6.QtQuickWidgets import QQuickWidget
-from PySide6.QtWebEngineCore import QWebEngineSettings
-from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget,
 )
@@ -19,6 +17,7 @@ from PySide6.QtWidgets import (
 from mybible.domain.video import EDITIONS, ChapterVideo, read_link
 from mybible.storage.video_repository import VideoRepository
 from mybible.ui.screens.bible_reader import BibleReaderWidget, ghost_button
+from mybible.ui.screens.web_view import create_web_view
 
 # YouTube rejects embeds without a referrer (error 153); this identifies the app.
 _ORIGIN = QUrl("https://local.mybible.desktop/")
@@ -27,7 +26,8 @@ _ORIGIN = QUrl("https://local.mybible.desktop/")
 def player_page(video: ChapterVideo, end: int | None, token: int = 0) -> str:
     """The page talks back through its title.
 
-    ``time:<token>:<seconds>`` while playing and ``ended:<token>`` at the end.
+    ``time:<token>:<seconds>`` while playing, ``ended:<token>`` at the end and
+    ``error:<token>:<code>`` when the video cannot be played.
     ``seek(seconds)`` jumps inside the loaded video.
     """
     query = f"autoplay=1&rel=0&start={video.start_seconds}" + (f"&end={end}" if end else "") + "&enablejsapi=1"
@@ -37,18 +37,14 @@ def player_page(video: ChapterVideo, end: int | None, token: int = 0) -> str:
         "referrerpolicy='strict-origin-when-cross-origin' "
         f"src='https://www.youtube.com/embed/{video.video_id}?{query}'></iframe>"
         "<script>var player;function seek(s){player.seekTo(s,true);player.playVideo()}"
-        "function onYouTubeIframeAPIReady(){player=new YT.Player('player',{events:{onStateChange:function(e){"
+        "function onYouTubeIframeAPIReady(){player=new YT.Player('player',{events:{"
+        f"onError:function(e){{document.title='error:{token}:'+e.data}},"
+        "onStateChange:function(e){"
         f"if(e.data===0)document.title='ended:{token}'"
         "}}});setInterval(function(){if(player.getPlayerState&&player.getPlayerState()===1)"
         f"document.title='time:{token}:'+player.getCurrentTime().toFixed(1)"
         "},500)}</script><script src='https://www.youtube.com/iframe_api'></script>"
     )
-
-
-def create_web_view(parent: QWidget) -> QWidget:
-    view = QWebEngineView(parent)
-    view.settings().setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
-    return view
 
 
 def _same_spot(one: ChapterVideo, other: ChapterVideo) -> bool:
@@ -157,6 +153,10 @@ class VideoPlayer(QWidget):
             return
         if title == f"ended:{self._token}":
             self._finished(self.playing)
+        elif title.startswith(f"error:{self._token}:"):
+            failed = self._title(self.playing.book_id, self.playing.chapter)
+            self.stop()
+            self.now_label.setText(f"{failed} · 이 영상은 재생할 수 없습니다 (YouTube 오류 {title.rsplit(':', 1)[1]})")
         elif title.startswith(f"time:{self._token}:"):
             self._loaded = True
             self._at(float(title.rsplit(":", 1)[1]))
