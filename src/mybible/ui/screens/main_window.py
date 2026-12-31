@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSettings, Qt
@@ -157,6 +158,7 @@ class MainWindow(QMainWindow):
             data_menu.addAction("성경 본문 설치…", self._open_bible_installer)
             data_menu.addAction("KJV 본문 설치…", self.choose_kjv)
             data_menu.addAction("NIV (1984) 본문 설치…", self.choose_niv)
+            data_menu.addAction("현대인의 성경(KLB) 본문 설치…", self.choose_klb)
         if self._backup is not None:
             data_menu.addAction("백업 만들기…", self.choose_backup)
             data_menu.addAction("백업에서 복원…", self.choose_restore)
@@ -387,8 +389,11 @@ class MainWindow(QMainWindow):
     def choose_niv(self) -> None:
         self._choose_text("NIV", self.install_niv)
 
-    def _choose_text(self, name: str, install) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, f"{name} 텍스트 파일 선택", "", "텍스트 파일 (*.txt)")
+    def choose_klb(self) -> None:
+        self._choose_text("현대인의 성경", self.install_klb, "압축 파일 (*.zip)")
+
+    def _choose_text(self, name: str, install, files: str = "텍스트 파일 (*.txt)") -> None:
+        path, _ = QFileDialog.getOpenFileName(self, f"{name} 파일 선택", "", files)
         if path:
             install(Path(path))
 
@@ -398,10 +403,13 @@ class MainWindow(QMainWindow):
     def install_niv(self, path: Path) -> bool:
         return self._install_text("NIV", self._bible_installer.install_niv, path)
 
+    def install_klb(self, path: Path) -> bool:
+        return self._install_text("현대인의 성경", self._bible_installer.install_klb, path)
+
     def _install_text(self, name: str, install, path: Path) -> bool:
         try:
             report = install(path)
-        except (BibleImportValidationError, OSError, UnicodeDecodeError) as error:
+        except (BibleImportValidationError, OSError, UnicodeDecodeError, zipfile.BadZipFile) as error:
             QMessageBox.warning(self, f"{name} 설치 실패", str(error))
             return False
         self.stop_narration()

@@ -28,6 +28,8 @@ def ghost_button(text: str, tooltip: str, on_click: Callable[[], object] | None 
     return button
 
 _ENGLISH_EDITIONS = {"KJV": "en", "NIV": "niv"}
+# Korean recordings read 개역개정, so other Korean translations have none.
+_WITHOUT_VIDEOS = {"KLB"}
 
 
 class BibleReaderWidget(QWidget):
@@ -209,6 +211,8 @@ class BibleReaderWidget(QWidget):
         An English recording reads one translation's text, so English ones are told apart by translation.
         """
         translation_id = self.translation_combo.currentData()
+        if translation_id in _WITHOUT_VIDEOS:
+            return ""
         if translation_id in _ENGLISH_EDITIONS:
             return _ENGLISH_EDITIONS[translation_id]
         return "ko" if self.language_of(translation_id) == "ko" else ""

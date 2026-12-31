@@ -24,6 +24,9 @@ _CONTINUATION = re.compile(r"^(?P<abbr>[가-힣]+)(?P<chapter>\d+):(?!\d)\s*(?P<
 _PSALM_BOOK = re.compile(r"^제[일이삼사오]권$")
 # The source puts a continuation's first word ahead of its section heading.
 _DISPLACED_WORD = re.compile(r"^(?P<word>[^<\s]+)\s+(?P<heading><[^<>]+>)\s*(?P<rest>.*)$")
+# "01창 1:1 text": the two digits are the book's place in the canon.
+_KLB_LINE = re.compile(r"^(?P<order>\d{2})[가-힣]+ (?P<chapter>\d+):(?P<verse>\d+)\s+(?P<text>.+)$")
+_KLB_BOOK_HEADER = re.compile(r"^\d{2}$")
 _FILENAME = re.compile(r"^(?P<testament>[12])-(?P<order>\d{2}).+\.txt$")
 _BOOKS = (
     ("GEN", "창세기"), ("EXO", "출애굽기"), ("LEV", "레위기"), ("NUM", "민수기"), ("DEU", "신명기"),
@@ -62,6 +65,9 @@ KJV = BibleTranslation(
 NIV = BibleTranslation(
     "NIV", "New International Ver. (1984)", "en", "NIV (1984)", "user-installed",
     "NIV 1984 © International Bible Society; user-provided file",
+)
+KLB = BibleTranslation(
+    "KLB", "현대인의 성경", "ko", "KLB", "user-installed", "현대인의 성경 © 생명의말씀사; user-provided file",
 )
 
 
@@ -145,6 +151,35 @@ class BibleArchiveInstaller:
         ``tools/niv_pdf_to_text.py`` makes such a file from a PDF.
         """
         return self._install_lines(path, NIV)
+
+    def install_klb(self, archive_path: Path) -> BibleImportReport:
+        """Install a personally supplied 현대인의 성경 ZIP of CP949 ``korKLB*.txt`` files."""
+        archive_path = Path(archive_path)
+        rows: list[tuple[str, int, int, int | None, str]] = []
+        errors: list[str] = []
+        seen: set[tuple[str, int, int]] = set()
+        with zipfile.ZipFile(archive_path) as archive:
+            names = sorted(name for name in archive.namelist() if name.endswith(".txt"))
+            for name in names:
+                for line_number, line in enumerate(archive.read(name).decode("cp949").splitlines(), start=1):
+                    match = _KLB_LINE.match(line)
+                    if match is None or not 1 <= int(match["order"]) <= len(_BOOKS):
+                        if line.strip() and not _KLB_BOOK_HEADER.match(line.strip()):
+                            errors.append(f"{name}:{line_number}: unsupported verse")
+                        continue
+                    key = (_BOOKS[int(match["order"]) - 1][0], int(match["chapter"]), int(match["verse"]))
+                    if key in seen:
+                        errors.append(f"{name}:{line_number}: duplicate verse")
+                    seen.add(key)
+                    # The file writes quotation marks as `like this'.
+                    text = match["text"].strip().replace("`", "‘").replace("'", "’")
+                    rows.append((*key, None, text))
+        if errors or {row[0] for row in rows} != {book_id for book_id, _ in _BOOKS}:
+            raise BibleImportValidationError("현대인의 성경 전권 압축 파일이 아닙니다. 아무것도 설치하지 않았습니다.")
+        report = BibleImportReport(hashlib.sha256(archive_path.read_bytes()).hexdigest(), len(names), len(rows), ())
+        self._database.migrate()
+        self._store(KLB, rows, report)
+        return report
 
     def _install_lines(self, path: Path, translation: BibleTranslation) -> BibleImportReport:
         content = Path(path).read_bytes()
