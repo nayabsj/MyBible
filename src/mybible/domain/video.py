@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
+# Each edition has its own videos; the key is the language of the text on screen.
+EDITIONS = {"ko": "개역개정", "en": "KJV"}
 _VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _UNITS = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$")
 
@@ -16,6 +18,26 @@ class ChapterVideo:
     chapter: int
     video_id: str
     start_seconds: int = 0
+    edition: str = "ko"
+
+
+def format_time(seconds: int) -> str:
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
+
+
+def read_link(url: str, start: str = "") -> tuple[str, int] | str:
+    """Return (video id, start seconds), or a message saying why the input is unusable."""
+    parsed = parse_video_url(url)
+    if parsed is None:
+        return "YouTube 영상 주소가 아닙니다. 영상 하나의 주소를 넣어 주세요(재생목록 주소는 아직 지원하지 않습니다)."
+    video_id, seconds = parsed
+    if start.strip():
+        seconds = parse_time(start)
+        if seconds is None:
+            return "시작 시간은 1:30 또는 90처럼 입력하세요."
+    return video_id, seconds
 
 
 def parse_time(text: str) -> int | None:

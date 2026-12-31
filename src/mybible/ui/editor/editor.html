@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src file: qrc:; style-src file: 'unsafe-inline'; img-src file: data:; font-src data:">
+<link rel="stylesheet" href="toastui-editor.min.css">
+<link rel="stylesheet" href="toastui-editor-dark.min.css">
+<style>
+  html, body, #host { height: 100%; margin: 0; overflow: hidden; }
+  body { background: #FFFEFA; }
+  body.dark { background: #292C28; }
+  .toastui-editor-contents, .ProseMirror { font-family: 'Malgun Gothic', sans-serif; font-size: 15px; }
+  /* Shown again while the cursor is in it, so a title can still be typed (arrow up from the row below). */
+  .toastui-editor-contents thead.empty-head { display: none; }
+  .toastui-editor-contents .ProseMirror-focused thead.empty-head.has-cursor,
+  .toastui-editor-contents.ProseMirror-focused thead.empty-head.has-cursor { display: table-header-group; }
+</style>
+</head>
+<body>
+<div id="host"></div>
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+<script src="toastui-editor-all.min.js"></script>
+<script src="ko-kr.min.js"></script>
+<script src="editor.js"></script>
+</body>
+</html>

@@ -1,4 +1,11 @@
-"""SQLite connection and schema migration support."""
+"""SQLite connection and schema migration support.
+
+Data is kept in two files.  ``content.db`` holds what the app serves (Bible
+text, narration links, hymns) and can be replaced as a whole.  The user
+database holds only what the user made, including changes laid over the
+content, and is what gets backed up.  Every connection has both attached, so
+table names, which never repeat between the two, need no prefix.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +17,8 @@ from pathlib import Path
 from mybible.errors import DatabaseMigrationError
 
 
-SCHEMA_VERSION = 1
+CONTENT_FILE = "content.db"
+_SPLIT_VERSION = 10  # content moved out of the user database
 
 _INITIAL_SCHEMA = """
 CREATE TABLE schema_version (
@@ -96,32 +104,189 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
             PRIMARY KEY (book_id, chapter)
         )""",
     ),
+    8: (
+        "CREATE TABLE hymns (number INTEGER PRIMARY KEY CHECK (number > 0), title TEXT NOT NULL)",
+        """CREATE TABLE hymn_videos (
+            number INTEGER NOT NULL,
+            video_id TEXT NOT NULL,
+            label TEXT NOT NULL,
+            is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+            PRIMARY KEY (number, video_id),
+            FOREIGN KEY (number) REFERENCES hymns(number) ON DELETE CASCADE
+        )""",
+    ),
+    # Narration videos per edition; links made before this belong to the Korean one.
+    9: (
+        """CREATE TABLE edition_videos (
+            edition TEXT NOT NULL CHECK (edition IN ('ko', 'en')),
+            book_id TEXT NOT NULL,
+            chapter INTEGER NOT NULL CHECK (chapter > 0),
+            video_id TEXT NOT NULL,
+            start_seconds INTEGER NOT NULL DEFAULT 0 CHECK (start_seconds >= 0),
+            PRIMARY KEY (edition, book_id, chapter)
+        )""",
+        "INSERT INTO edition_videos SELECT 'ko', book_id, chapter, video_id, start_seconds FROM chapter_videos",
+        "DROP TABLE chapter_videos",
+        "ALTER TABLE edition_videos RENAME TO chapter_videos",
+    ),
 }
 
-SCHEMA_VERSION = max(_MIGRATIONS, default=1)
+SCHEMA_VERSION = _SPLIT_VERSION
+
+_CONTENT_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS content.bible_translations (
+        translation_id TEXT PRIMARY KEY, name TEXT NOT NULL, language_code TEXT NOT NULL,
+        abbreviation TEXT NOT NULL UNIQUE, license_status TEXT NOT NULL, source_info TEXT NOT NULL,
+        source_hash TEXT, is_complete INTEGER NOT NULL DEFAULT 1 CHECK (is_complete IN (0, 1)))""",
+    """CREATE TABLE IF NOT EXISTS content.bible_books (
+        book_id TEXT PRIMARY KEY, canonical_order INTEGER NOT NULL UNIQUE CHECK (canonical_order BETWEEN 1 AND 66),
+        name_ko TEXT NOT NULL, testament TEXT NOT NULL CHECK (testament IN ('old', 'new')))""",
+    """CREATE TABLE IF NOT EXISTS content.bible_verses (
+        translation_id TEXT NOT NULL, book_id TEXT NOT NULL, chapter INTEGER NOT NULL CHECK (chapter > 0),
+        verse INTEGER NOT NULL CHECK (verse > 0), text TEXT NOT NULL, verse_end INTEGER CHECK (verse_end > verse),
+        PRIMARY KEY (translation_id, book_id, chapter, verse),
+        FOREIGN KEY (translation_id) REFERENCES bible_translations(translation_id),
+        FOREIGN KEY (book_id) REFERENCES bible_books(book_id))""",
+    """CREATE TABLE IF NOT EXISTS content.chapter_videos (
+        edition TEXT NOT NULL CHECK (edition IN ('ko', 'en')), book_id TEXT NOT NULL,
+        chapter INTEGER NOT NULL CHECK (chapter > 0), video_id TEXT NOT NULL,
+        start_seconds INTEGER NOT NULL DEFAULT 0 CHECK (start_seconds >= 0),
+        PRIMARY KEY (edition, book_id, chapter))""",
+    "CREATE TABLE IF NOT EXISTS content.hymns (number INTEGER PRIMARY KEY CHECK (number > 0), title TEXT NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS content.hymn_videos (
+        number INTEGER NOT NULL, video_id TEXT NOT NULL, label TEXT NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+        PRIMARY KEY (number, video_id), FOREIGN KEY (number) REFERENCES hymns(number) ON DELETE CASCADE)""",
+    "CREATE TABLE IF NOT EXISTS content.content_info (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+)
+
+# The user's changes. A video row without an id hides the link; a hymn row
+# replaces that hymn's whole video list, and hides the hymn if the list is empty.
+_USER_OVERRIDES = (
+    """CREATE TABLE user_videos (
+        edition TEXT NOT NULL CHECK (edition IN ('ko', 'en')), book_id TEXT NOT NULL,
+        chapter INTEGER NOT NULL CHECK (chapter > 0), video_id TEXT,
+        start_seconds INTEGER NOT NULL DEFAULT 0 CHECK (start_seconds >= 0),
+        PRIMARY KEY (edition, book_id, chapter))""",
+    "CREATE TABLE user_hymns (number INTEGER PRIMARY KEY CHECK (number > 0), title TEXT NOT NULL)",
+    """CREATE TABLE user_hymn_videos (
+        number INTEGER NOT NULL, video_id TEXT NOT NULL, label TEXT NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+        PRIMARY KEY (number, video_id), FOREIGN KEY (number) REFERENCES user_hymns(number) ON DELETE CASCADE)""",
+)
+
+_BIBLE_COLUMNS = {
+    "bible_translations": "translation_id, name, language_code, abbreviation, license_status, source_info, source_hash, is_complete",
+    "bible_books": "book_id, canonical_order, name_ko, testament",
+    "bible_verses": "translation_id, book_id, chapter, verse, text, verse_end",
+}
+_VIDEO_COLUMNS = "edition, book_id, chapter, video_id, start_seconds"
+_HYMN_VIDEO_COLUMNS = "number, video_id, label, is_default"
+
+
+def _empty(connection: sqlite3.Connection, table: str) -> bool:
+    return connection.execute(f"SELECT 1 FROM content.{table} LIMIT 1").fetchone() is None
+
+
+def _move_content(connection: sqlite3.Connection) -> None:
+    """Move service data of a single-file database into the attached content.
+
+    Content that is already there is left alone; what differs from it in the
+    old file (as when an old backup is restored) becomes the user's changes.
+    """
+    if _empty(connection, "bible_verses"):
+        for table, columns in _BIBLE_COLUMNS.items():
+            connection.execute(f"INSERT OR IGNORE INTO content.{table} ({columns}) SELECT {columns} FROM main.{table}")
+
+    if _empty(connection, "chapter_videos"):
+        connection.execute(f"INSERT INTO content.chapter_videos ({_VIDEO_COLUMNS}) SELECT {_VIDEO_COLUMNS} FROM main.chapter_videos")
+    else:
+        connection.execute(
+            f"INSERT INTO main.user_videos ({_VIDEO_COLUMNS}) "
+            f"SELECT {_VIDEO_COLUMNS} FROM main.chapter_videos EXCEPT SELECT {_VIDEO_COLUMNS} FROM content.chapter_videos"
+        )
+
+    if _empty(connection, "hymns"):
+        connection.execute("INSERT INTO content.hymns (number, title) SELECT number, title FROM main.hymns")
+        connection.execute(
+            f"INSERT INTO content.hymn_videos ({_HYMN_VIDEO_COLUMNS}) "
+            f"SELECT {_HYMN_VIDEO_COLUMNS} FROM main.hymn_videos ORDER BY rowid"
+        )
+    else:
+        changed = [row[0] for row in connection.execute(
+            f"SELECT DISTINCT number FROM (SELECT {_HYMN_VIDEO_COLUMNS} FROM main.hymn_videos "
+            f"EXCEPT SELECT {_HYMN_VIDEO_COLUMNS} FROM content.hymn_videos)"
+        )]
+        for number in changed:
+            connection.execute("INSERT INTO main.user_hymns SELECT number, title FROM main.hymns WHERE number = ?", (number,))
+            connection.execute(
+                f"INSERT INTO main.user_hymn_videos ({_HYMN_VIDEO_COLUMNS}) "
+                f"SELECT {_HYMN_VIDEO_COLUMNS} FROM main.hymn_videos WHERE number = ? ORDER BY rowid", (number,)
+            )
+
+    for table in ("hymn_videos", "hymns", "bible_verses", "bible_books", "bible_translations", "chapter_videos"):
+        connection.execute(f"DROP TABLE main.{table}")
 
 
 class SQLiteDatabase:
-    """Own the application's SQLite connection settings and schema version."""
+    """Own the application's SQLite connection settings and schema version.
 
-    def __init__(self, path: Path) -> None:
+    ``path`` is the user database; the content database sits beside it unless
+    ``content_path`` says otherwise.
+    """
+
+    def __init__(self, path: Path, content_path: Path | None = None) -> None:
         self._path = Path(path)
+        self._content_path = Path(content_path) if content_path else self._path.with_name(CONTENT_FILE)
 
     @property
     def path(self) -> Path:
         return self._path
 
+    @property
+    def content_path(self) -> Path:
+        return self._content_path
+
     def connect(self) -> sqlite3.Connection:
         """Open a connection configured for safe relational storage."""
+        connection = self._open()
+        try:
+            self._attach(connection)
+        except Exception:
+            connection.close()
+            raise
+        return connection
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        with self._transaction(self.connect()) as connection:
+            yield connection
+
+    def migrate(self) -> None:
+        """Bring a database created by MyBible to the current schema version."""
+        # Without the content attached, the old single-file steps see only their own tables.
+        with self._transaction(self._open()) as connection:
+            version = self._migrate_single_file(connection)
+        if version < _SPLIT_VERSION:
+            self._split()
+        with self.connection() as connection:
+            for statement in _CONTENT_SCHEMA:
+                connection.execute(statement)
+
+    def _open(self) -> sqlite3.Connection:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self._path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
+    def _attach(self, connection: sqlite3.Connection) -> None:
+        self._content_path.parent.mkdir(parents=True, exist_ok=True)
+        connection.execute("ATTACH DATABASE ? AS content", (str(self._content_path),))
+
+    @staticmethod
     @contextmanager
-    def connection(self) -> Iterator[sqlite3.Connection]:
-        connection = self.connect()
+    def _transaction(connection: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         try:
             yield connection
             connection.commit()
@@ -131,30 +296,44 @@ class SQLiteDatabase:
         finally:
             connection.close()
 
-    def migrate(self) -> None:
-        """Bring a database created by MyBible to the current schema version."""
-        with self.connection() as connection:
-            has_version_table = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'"
-            ).fetchone()
-            if not has_version_table:
-                connection.executescript(_INITIAL_SCHEMA)
-                version = 1
-            else:
-                row = connection.execute("SELECT MAX(version) AS version FROM schema_version").fetchone()
-                version = row["version"]
-            if version is None:
-                raise DatabaseMigrationError("Database schema version is missing.")
-            if version > SCHEMA_VERSION:
+    def _migrate_single_file(self, connection: sqlite3.Connection) -> int:
+        has_version_table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'"
+        ).fetchone()
+        if not has_version_table:
+            connection.executescript(_INITIAL_SCHEMA)
+            version = 1
+        else:
+            row = connection.execute("SELECT MAX(version) AS version FROM schema_version").fetchone()
+            version = row["version"]
+        if version is None:
+            raise DatabaseMigrationError("Database schema version is missing.")
+        if version > SCHEMA_VERSION:
+            raise DatabaseMigrationError(f"Database schema version {version} is newer than this application.")
+        for target_version in range(version + 1, _SPLIT_VERSION):
+            statements = _MIGRATIONS.get(target_version)
+            if statements is None:
                 raise DatabaseMigrationError(
-                    f"Database schema version {version} is newer than this application."
+                    f"No migration path is registered from schema version {target_version - 1}."
                 )
-            for target_version in range(version + 1, SCHEMA_VERSION + 1):
-                statements = _MIGRATIONS.get(target_version)
-                if statements is None:
-                    raise DatabaseMigrationError(
-                        f"No migration path is registered from schema version {target_version - 1}."
-                    )
-                for statement in statements:
-                    connection.execute(statement)
-                connection.execute("INSERT INTO schema_version (version) VALUES (?)", (target_version,))
+            for statement in statements:
+                connection.execute(statement)
+            connection.execute("INSERT INTO schema_version (version) VALUES (?)", (target_version,))
+            version = target_version
+        return version
+
+    def _split(self) -> None:
+        """Separate content from user data, in one transaction over both files."""
+        connection = self._open()
+        try:
+            connection.isolation_level = None  # the transaction is written out below
+            self._attach(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            for statement in (*_CONTENT_SCHEMA, *_USER_OVERRIDES):
+                connection.execute(statement)
+            _move_content(connection)
+            connection.execute("INSERT INTO main.schema_version (version) VALUES (?)", (_SPLIT_VERSION,))
+            connection.execute("COMMIT")
+            connection.execute("VACUUM main")  # give back the space the content took
+        finally:
+            connection.close()  # an unfinished transaction is rolled back

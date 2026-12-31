@@ -1,7 +1,12 @@
-"""Direct Markdown QT editors; preview never writes back to the source."""
+"""QT editors. Markdown stays the only source; viewing never writes back to it.
+
+Compact (Quick QT) shows a saved QT formatted and edits it as plain Markdown.
+Full mode edits the same document WYSIWYG.
+"""
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Callable
 
@@ -18,6 +23,7 @@ from mybible.domain.bible import BibleReference, BibleVerse, split_headings
 from mybible.domain.qt import QTDocument
 from mybible.errors import MyBibleError, QTSourceChangedError
 from mybible.ui.screens.bible_reader import ghost_button
+from mybible.ui.screens.markdown_web_editor import MarkdownWebEditor, is_supported, repair_tables
 
 _SAVE_ERRORS = (OSError, UnicodeError, sqlite3.Error, MyBibleError)
 
@@ -25,6 +31,35 @@ _SAVE_ERRORS = (OSError, UnicodeError, sqlite3.Error, MyBibleError)
 def _plain_reference(reference: BibleReference) -> str:
     end = f"-{reference.end_verse}" if reference.end_verse else ""
     return f"{reference.book_id} {reference.chapter}:{reference.verse}{end}"
+
+
+_EMPTY_HEADER = re.compile(r"<thead>\s*<tr>(?:\s*<th[^>]*></th>)+\s*</tr>\s*</thead>\s*")
+
+
+_LIST_ITEM = re.compile(r" {0,3}(?:[-*+]|1[.)]) ")
+_TASK = re.compile(r"(<li>\s*(?:<p>)?)\[([ xX])\] ")
+
+
+def _preview_html(text: str) -> str:
+    """HTML for QTextBrowser, closer to what the WYSIWYG editor shows."""
+    lines, fenced, in_list = [], False, False
+    for line in repair_tables(text).split("\n"):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced:
+            line = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"<s>\1</s>", line)
+            # python-markdown needs a blank line before a list; CommonMark does not.
+            if _LIST_ITEM.match(line):
+                if not in_list and lines and lines[-1].strip():
+                    lines.append("")
+                in_list = True
+            elif not line.startswith((" ", "\t")):
+                in_list = False
+        lines.append(line)
+    html = markdown.markdown("\n".join(lines), extensions=["tables", "fenced_code", "nl2br"])
+    html = _EMPTY_HEADER.sub("", html)  # Markdown tables must have a header row
+    html = html.replace("<table>", '<table border="1" cellspacing="0" cellpadding="5">')
+    return _TASK.sub(lambda m: m[1] + ("☐ " if m[2] == " " else "☑ "), html)
 
 
 def _normalized(text: str) -> str:
@@ -35,6 +70,8 @@ def _normalized(text: str) -> str:
 class QTEditorWidget(QWidget):
     saved = Signal(str)  # qt_id
     reference_activated = Signal(BibleReference)
+    full_requested = Signal()
+    back_requested = Signal()
 
     def __init__(
         self,
@@ -56,6 +93,13 @@ class QTEditorWidget(QWidget):
         self._source: str | None = None  # file content as last loaded or saved
         self.is_dirty = False
         self._compact = compact
+        self._editing = True  # compact mode: editing, or showing a saved QT
+        self._dark = False
+        self.rich_factory = MarkdownWebEditor
+        self.rich: QWidget | None = None  # created on first full edit; a browser is costly
+        self._rich_failed = False
+        self._source_only = False  # this document would be damaged by WYSIWYG
+        self._rich_loaded = ""  # text handed to the rich editor
 
         self.title_input, self.tags_input = QLineEdit(), QLineEdit()
         self.markdown_input, self.preview = QTextEdit(), QTextBrowser()
@@ -64,6 +108,7 @@ class QTEditorWidget(QWidget):
         self.markdown_input.setAcceptRichText(False)
         self.markdown_input.setPlaceholderText("Markdown으로 묵상을 기록하세요")
         self.preview.setOpenLinks(False)
+        self.preview.document().setDefaultStyleSheet("blockquote { color: #7A7D76; font-style: italic; }")
         self.status = QLabel()
         self.status.setProperty("role", "secondary")
         self.status.setWordWrap(True)
@@ -84,8 +129,12 @@ class QTEditorWidget(QWidget):
         self.preview_button = ghost_button("미리보기", "원문과 미리보기 전환")
         self.preview_button.setCheckable(True)
         self.preview_button.toggled.connect(lambda _: self._apply_layout())
+        self.back_button = ghost_button("← 성경으로", "성경 본문 화면으로 돌아가기", self.back_requested.emit)
+        self.edit_button = ghost_button("간단 수정", "여기에서 Markdown 원문 수정", self.start_editing)
+        self.full_button = ghost_button("전체 편집", "창 전체에서 서식 편집", self.full_requested.emit)
 
         header = QHBoxLayout()
+        header.addWidget(self.back_button)
         header.addWidget(self.title_input, 1)
         header.addWidget(self.save_button)
         reference_row = QHBoxLayout()
@@ -95,7 +144,8 @@ class QTEditorWidget(QWidget):
         footer = QHBoxLayout()
         footer.addWidget(self.status, 1)
         footer.addWidget(self.copy_button)
-        footer.addWidget(self.preview_button)
+        for button in (self.preview_button, self.edit_button, self.full_button):
+            footer.addWidget(button)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.markdown_input)
         self.splitter.addWidget(self.preview)
@@ -107,6 +157,7 @@ class QTEditorWidget(QWidget):
         layout.addWidget(self.reference_label)
         layout.addLayout(reference_row)
         layout.addWidget(self.splitter, 1)
+        self._layout = layout
         layout.addLayout(footer)
 
         self._timer = QTimer(self)
@@ -124,15 +175,89 @@ class QTEditorWidget(QWidget):
 
     # -- layout ----------------------------------------------------------
     def set_compact(self, compact: bool) -> None:
-        """Compact shows source or preview; wide shows both side by side."""
+        """Switch between the side panel (Quick QT) and full WYSIWYG editing."""
+        if compact == self._compact:
+            return
         self._compact = compact
+        if compact:
+            self._editing = self.is_dirty or self.qt_id is None
+        else:
+            self._open_rich()
         self._apply_layout()
 
+    def start_editing(self) -> None:
+        self._editing = True
+        self._apply_layout()
+        self.markdown_input.setFocus()
+
+    def set_theme(self, theme: str) -> None:
+        self._dark = theme == "dark"
+        if self.rich is not None:
+            self.rich.set_theme(self._dark)
+
     def _apply_layout(self) -> None:
-        self.preview_button.setVisible(self._compact)
-        show_preview = self.preview_button.isChecked()
-        self.markdown_input.setVisible(not self._compact or not show_preview)
-        self.preview.setVisible(not self._compact or show_preview)
+        full = not self._compact
+        rich = full and self._uses_rich()
+        viewing = self._compact and not self._editing
+        source = not rich and not viewing and (full or not self.preview_button.isChecked())
+        self.markdown_input.setVisible(source)
+        self.preview.setVisible(not rich and not full and not source)
+        self.splitter.setVisible(not rich)
+        if self.rich is not None:
+            self.rich.setVisible(rich)
+        self.back_button.setVisible(full)
+        self.preview_button.setVisible(self._compact and not viewing)
+        self.edit_button.setVisible(viewing)
+        self.full_button.setVisible(viewing)
+        self.save_button.setVisible(not viewing)
+        for button in (self.link_button, self.quote_button, self.unlink_button):
+            button.setVisible(not viewing)
+        self.title_input.setReadOnly(viewing)
+        self.tags_input.setReadOnly(viewing)
+
+    # -- rich editor -----------------------------------------------------
+    def _uses_rich(self) -> bool:
+        return self.rich is not None and not self._rich_failed and not self._source_only
+
+    def _open_rich(self) -> None:
+        if self._rich_failed:
+            return
+        if self.rich is None:
+            self.rich = self.rich_factory(self)
+            self.rich.edited.connect(self._from_rich)
+            self.rich.save_requested.connect(lambda: self.save())
+            self.rich.failed.connect(self._rich_load_failed)
+            self.rich.rejected.connect(self._edit_source)
+            self._layout.insertWidget(self._layout.indexOf(self.splitter), self.rich, 1)
+        self._load_rich()
+
+    def _load_rich(self) -> None:
+        text = self.markdown_input.toPlainText()
+        self._source_only = not is_supported(text)
+        if self._source_only:
+            self._edit_source()
+            return
+        self._rich_loaded = text
+        self.rich.set_markdown(repair_tables(text), self._dark)
+
+    def _edit_source(self) -> None:
+        self._source_only = True
+        self._apply_layout()
+        self._set_status("서식 편집기가 지원하지 않는 표기가 있어 Markdown 원문으로 편집합니다.", "warning")
+
+    def _from_rich(self, text: str, unchanged: bool) -> None:
+        # The editor rewrites Markdown in its own style; without a real edit keep ours.
+        if unchanged:
+            text = self._rich_loaded
+        else:
+            text = repair_tables(text)
+        if text != self.markdown_input.toPlainText():
+            self.markdown_input.setPlainText(text)
+
+    def _rich_load_failed(self) -> None:
+        self._rich_failed = True
+        self._apply_layout()
+        self._set_status("서식 편집기를 열지 못해 Markdown 원문으로 편집합니다.", "danger")
 
     # -- references ------------------------------------------------------
     def set_selection(self, references: tuple[BibleReference, ...]) -> None:
@@ -165,6 +290,10 @@ class QTEditorWidget(QWidget):
                 for v in self._verse_texts(reference)
             ]
             blocks.append("\n".join(lines) + f"\n>\n> — {self._format_reference(reference)}\n")
+        if not self._compact and self._uses_rich():
+            self.rich.insert_markdown("\n".join(blocks) + "\n")
+            self.link_selection()
+            return
         cursor = self.markdown_input.textCursor()
         prefix = "" if cursor.atStart() else "\n\n"
         cursor.insertText(prefix + "\n".join(blocks) + "\n")
@@ -195,12 +324,14 @@ class QTEditorWidget(QWidget):
     def load(self, document: QTDocument) -> None:
         self.qt_id, self._source = document.qt_id, document.markdown
         self.references = document.references
+        self._editing = False
         self._fill(document.title, ", ".join(document.tags), document.markdown)
         self._set_status("저장 완료", "success")
 
     def new_document(self) -> None:
         self.qt_id, self._source = None, None
         self.references = self._selection
+        self._editing = True
         self._fill("", "", "")
         self._set_status("저장되지 않음")
 
@@ -214,6 +345,9 @@ class QTEditorWidget(QWidget):
         self.copy_button.hide()
         self._show_references()
         self._render()
+        if not self._compact and self.rich is not None:
+            self._load_rich()
+        self._apply_layout()
 
     def confirm_discard(self) -> bool:
         """Return True when it is safe to replace or close the current text."""
@@ -260,6 +394,8 @@ class QTEditorWidget(QWidget):
         self.is_dirty = False
         self.copy_button.hide()
         self._set_status("저장 완료", "success")
+        self._editing = False
+        self._apply_layout()
         self.saved.emit(document.qt_id)
         return True
 
@@ -287,7 +423,7 @@ class QTEditorWidget(QWidget):
         self._timer.start(150)
 
     def _render(self) -> None:
-        self.preview.setHtml(markdown.markdown(self.markdown_input.toPlainText(), extensions=["tables"]))
+        self.preview.setHtml(_preview_html(self.markdown_input.toPlainText()))
 
 
 class QuickQTWidget(QTEditorWidget):

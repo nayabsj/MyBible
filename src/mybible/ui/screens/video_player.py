@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget,
 )
 
-from mybible.domain.video import ChapterVideo, parse_time, parse_video_url
+from mybible.domain.video import EDITIONS, ChapterVideo, read_link
 from mybible.storage.video_repository import VideoRepository
 from mybible.ui.screens.bible_reader import BibleReaderWidget, ghost_button
 
@@ -25,16 +25,23 @@ _ORIGIN = QUrl("https://local.mybible.desktop/")
 
 
 def player_page(video: ChapterVideo, end: int | None, token: int = 0) -> str:
-    """The page reports the end of playback by changing its title to ``ended:<token>``."""
+    """The page talks back through its title.
+
+    ``time:<token>:<seconds>`` while playing and ``ended:<token>`` at the end.
+    ``seek(seconds)`` jumps inside the loaded video.
+    """
     query = f"autoplay=1&rel=0&start={video.start_seconds}" + (f"&end={end}" if end else "") + "&enablejsapi=1"
     return (
         "<!doctype html><title>playing</title><body style='margin:0;overflow:hidden;background:#000'>"
         "<iframe id='player' style='border:0;width:100vw;height:100vh' allow='autoplay; encrypted-media' "
         "referrerpolicy='strict-origin-when-cross-origin' "
         f"src='https://www.youtube.com/embed/{video.video_id}?{query}'></iframe>"
-        "<script>function onYouTubeIframeAPIReady(){new YT.Player('player',{events:{onStateChange:function(e){"
+        "<script>var player;function seek(s){player.seekTo(s,true);player.playVideo()}"
+        "function onYouTubeIframeAPIReady(){player=new YT.Player('player',{events:{onStateChange:function(e){"
         f"if(e.data===0)document.title='ended:{token}'"
-        "}}})}</script><script src='https://www.youtube.com/iframe_api'></script>"
+        "}}});setInterval(function(){if(player.getPlayerState&&player.getPlayerState()===1)"
+        f"document.title='time:{token}:'+player.getCurrentTime().toFixed(1)"
+        "},500)}</script><script src='https://www.youtube.com/iframe_api'></script>"
     )
 
 
@@ -42,6 +49,10 @@ def create_web_view(parent: QWidget) -> QWidget:
     view = QWebEngineView(parent)
     view.settings().setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
     return view
+
+
+def _same_spot(one: ChapterVideo, other: ChapterVideo) -> bool:
+    return (one.video_id, one.start_seconds) == (other.video_id, other.start_seconds)
 
 
 class VideoPlayer(QWidget):
@@ -62,7 +73,13 @@ class VideoPlayer(QWidget):
         self._before_play = before_play
         self.view: QWidget | None = None  # created on first use; a browser is costly
         self.playing: ChapterVideo | None = None
-        self._token = 0  # tells the current page's "ended" report from an earlier one
+        self._token = 0  # tells the current page's reports from an earlier one's
+        # Position inside the recording, from the page's time reports.
+        self._timeline: list[ChapterVideo] = []  # its chapters, by start time
+        self._segment = 0  # start of the stretch being heard
+        self._awaiting: int | None = None  # a jump that has not shown up in the reports yet
+        self._waited = 0
+        self._loaded = False  # the page has reported, so it can be told to jump
 
         self.screen = QWidget()
         self.screen.setMinimumSize(240, 200)
@@ -93,45 +110,116 @@ class VideoPlayer(QWidget):
     def current(self) -> ChapterVideo | None:
         if self._reader.chapter is None:
             return None
-        return self._repository.get(self._reader.book_id, self._reader.chapter)
+        return self._repository.get(self._reader.book_id, self._reader.chapter, self._reader.edition())
 
     def refresh(self) -> None:
         video = self.current()
+        self._offer_continue()
         self.link_button.setEnabled(self._reader.chapter is not None)
         self.unlink_button.setEnabled(video is not None)
         self.play_button.setText("■ 정지" if self.playing else "▶ 낭독")
         if self.playing:
-            self.now_label.setText(f"재생 중: {self._title(self.playing.book_id, self.playing.chapter)}")
+            title = self._title(self.playing.book_id, self.playing.chapter)
+            self.now_label.setText(f"재생 중: {title} ({EDITIONS[self.playing.edition]})")
         elif self._reader.chapter is None:
             self.now_label.setText("")
         else:
             state = "영상 연결됨" if video else "연결된 영상이 없습니다"
-            self.now_label.setText(f"{self._title(self._reader.book_id, self._reader.chapter)} · {state}")
+            title = self._title(self._reader.book_id, self._reader.chapter)
+            self.now_label.setText(f"{title} ({EDITIONS[self._reader.edition()]}) · {state}")
 
     def _follow(self, book_id: str, chapter: int) -> None:
         """While playing, move to the video of the chapter the reader opens.
 
         A chapter without a video stops playback and hides the video.
         """
-        if not self.playing or (book_id, chapter) == (self.playing.book_id, self.playing.chapter):
+        shown = (self._reader.edition(), book_id, chapter)
+        if not self.playing or shown == (self.playing.edition, self.playing.book_id, self.playing.chapter):
             self.refresh()
-        elif self.current():
-            self.play()
-        else:
+            return
+        video = self.current()
+        if video is None:
             self.stop()
+        elif _same_spot(video, self.playing):
+            self.playing = video  # one recording without chapter times yet: keep listening
+            self.refresh()
+        elif self._loaded and (video.video_id, video.edition) == (self.playing.video_id, self.playing.edition):
+            self._jump(video)
+        else:
+            self.play()
 
     def _on_title(self, title: str) -> None:
-        if self.playing and title == f"ended:{self._token}":
+        if not self.playing:
+            return
+        if title == f"ended:{self._token}":
             self._finished(self.playing)
+        elif title.startswith(f"time:{self._token}:"):
+            self._loaded = True
+            self._at(float(title.rsplit(":", 1)[1]))
+
+    def _jump(self, video: ChapterVideo) -> None:
+        """Move within the loaded video, without reloading it."""
+        self.playing = video
+        self._expect(video.start_seconds)
+        self.view.page().runJavaScript(f"seek({video.start_seconds})")
+        self.refresh()
+
+    def _expect(self, seconds: int) -> None:
+        self._segment, self._awaiting, self._waited = seconds, seconds, 0
+
+    def _at(self, seconds: float) -> None:
+        """Follow the recording from one chapter into another."""
+        if self._awaiting is not None:
+            # Reports from before a jump, or from just ahead of the mark, say nothing yet.
+            self._waited += 1
+            if not (self._awaiting <= seconds < self._awaiting + 5) and self._waited < 12:
+                return
+            self._awaiting = None
+        heard = next((v for v in reversed(self._timeline) if v.start_seconds <= seconds), None)
+        if heard is None or heard.start_seconds == self._segment:
+            return
+        forward = heard.start_seconds > self._segment
+        self._segment = heard.start_seconds
+        if forward and not self.continue_check.isChecked():
+            self.stop()
+            return
+        before = self.playing
+        watching = (
+            (self._reader.edition(), self._reader.book_id, self._reader.chapter)
+            == (before.edition, before.book_id, before.chapter)
+        )
+        self.playing = heard
+        # Turn the page only if the listener is still looking at what was played.
+        if watching and not self._reader.showing_results:
+            self._reader.go_to(heard.book_id, heard.chapter)
+        self.refresh()
+
+    def _following(self, ended: ChapterVideo) -> tuple[tuple[str, int] | None, ChapterVideo | None]:
+        """The chapter to go on to after ``ended``, and its video if it has one."""
+        video = None
+        following = self._reader.neighbour_chapter(ended.book_id, ended.chapter, 1)
+        while following is not None:
+            video = self._repository.get(*following, ended.edition)
+            # A chapter still pointing at or before what was just heard has no
+            # start time of its own yet; playing it would repeat the recording.
+            heard = video and video.video_id == ended.video_id and video.start_seconds <= ended.start_seconds
+            if not heard:
+                break
+            following = self._reader.neighbour_chapter(*following, 1)
+        return following, video
+
+    def _offer_continue(self) -> None:
+        """Dim the choice when no video would follow, keeping what was chosen."""
+        here = self.playing or self.current()
+        possible = here is not None and self._following(here)[1] is not None
+        self.continue_check.setEnabled(possible)
+        self.continue_check.setToolTip("" if possible else "이어서 재생할 다음 장 영상이 없습니다")
 
     def _finished(self, ended: ChapterVideo) -> None:
-        following = None
-        if self.continue_check.isChecked():
-            following = self._reader.neighbour_chapter(ended.book_id, ended.chapter, 1)
+        following, video = self._following(ended) if self.continue_check.isChecked() else (None, None)
         if following is None:
             self.stop()
             return
-        video = self._repository.get(*following)
         watching = (self._reader.book_id, self._reader.chapter) == (ended.book_id, ended.chapter)
         self.stop()
         # Turn the page only if the listener is still looking at what was played.
@@ -162,7 +250,10 @@ class VideoPlayer(QWidget):
             self.view.titleChanged.connect(self._on_title)
         self.screen.show()
         self._token += 1
-        self.view.setHtml(player_page(video, self._repository.end_of(video), self._token), _ORIGIN)
+        self._timeline = self._repository.timeline(video)
+        self._loaded = False
+        self._expect(video.start_seconds)
+        self.view.setHtml(player_page(video, None, self._token), _ORIGIN)
         self.playing = video
         self.refresh()
 
@@ -177,29 +268,27 @@ class VideoPlayer(QWidget):
         """Link the open chapter to a video; return a message if the input is unusable."""
         if self._reader.chapter is None:
             return "연결할 장을 먼저 여세요."
-        parsed = parse_video_url(url)
-        if parsed is None:
-            return "YouTube 영상 주소가 아닙니다. 영상 하나의 주소를 넣어 주세요(재생목록 주소는 아직 지원하지 않습니다)."
-        video_id, seconds = parsed
-        if start.strip():
-            seconds = parse_time(start)
-            if seconds is None:
-                return "시작 시간은 1:30 또는 90처럼 입력하세요."
-        self._repository.save(ChapterVideo(self._reader.book_id, self._reader.chapter, video_id, seconds))
+        link = read_link(url, start)
+        if isinstance(link, str):
+            return link
+        self._repository.save(
+            ChapterVideo(self._reader.book_id, self._reader.chapter, *link, edition=self._reader.edition())
+        )
         self.refresh()
         return None
 
     def unlink(self) -> None:
         if self._reader.chapter is not None:
             self.stop()
-            self._repository.delete(self._reader.book_id, self._reader.chapter)
+            self._repository.delete(self._reader.book_id, self._reader.chapter, self._reader.edition())
             self.refresh()
 
     def choose_link(self) -> None:
         if self._reader.chapter is None:
             return
         dialog = QDialog(self)
-        dialog.setWindowTitle(f"영상 연결 · {self._title(self._reader.book_id, self._reader.chapter)}")
+        title = self._title(self._reader.book_id, self._reader.chapter)
+        dialog.setWindowTitle(f"영상 연결 · {title} ({EDITIONS[self._reader.edition()]})")
         dialog.resize(520, 160)
         url, start, error = QLineEdit(), QLineEdit(), QLabel()
         url.setPlaceholderText("https://youtu.be/…")

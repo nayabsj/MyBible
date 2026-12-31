@@ -1,6 +1,7 @@
-"""Backup and restore of the local database and QT Markdown sources.
+"""Backup and restore of the user database and QT Markdown sources.
 
-A backup is one ZIP holding a consistent database snapshot, every ``.md`` file
+Content is not included: it can be installed again.  A backup is one ZIP holding
+a consistent user database snapshot, every ``.md`` file
 and a manifest of their hashes.  Restore verifies the whole archive before it
 touches live data, keeps a copy of the current data, and never deletes a QT file.
 """
@@ -22,7 +23,8 @@ from tempfile import TemporaryDirectory
 from mybible.errors import BackupError, DatabaseMigrationError
 from mybible.storage.database import SQLiteDatabase
 
-_DATABASE = "mybible.sqlite3"
+_DATABASE = "user.db"
+_LEGACY = "mybible.sqlite3"  # backups made before the split hold everything
 _MANIFEST = "manifest.json"
 _QT_ENTRY = re.compile(r"^qt/[^/\\:]+\.md$")
 AUTO_BACKUPS_KEPT = 14
@@ -86,9 +88,12 @@ class BackupService:
         try:
             with self._database.connection() as connection:
                 rows = connection.execute("SELECT qt_id FROM qts").fetchall()
+                changed = connection.execute(
+                    "SELECT EXISTS (SELECT 1 FROM user_videos) OR EXISTS (SELECT 1 FROM user_hymns)"
+                ).fetchone()[0]
         except sqlite3.Error as error:
             raise BackupError(f"백업하지 못했습니다: {error}") from error
-        if not rows:
+        if not (rows or changed):
             return None
         # A damaged state must not replace a good backup made earlier today.
         lost = [row[0] for row in rows if not (self._qt_root / f"{row[0]}.md").is_file()]
@@ -122,16 +127,18 @@ class BackupService:
         """Check the archive, write its database to ``snapshot``, return the QT files."""
         with zipfile.ZipFile(archive_path) as archive:
             manifest = json.loads(archive.read(_MANIFEST))
-            if not isinstance(manifest, dict) or manifest.get("app") != "MyBible" or _DATABASE not in manifest.get("files", {}):
+            files = manifest.get("files", {}) if isinstance(manifest, dict) else {}
+            stored = next((name for name in (_DATABASE, _LEGACY) if name in files), None)
+            if stored is None or manifest.get("app") != "MyBible":
                 raise BackupError("MyBible 백업 파일이 아닙니다.")
             contents: dict[str, bytes] = {}
             for name, digest in manifest["files"].items():
-                if name != _DATABASE and not _QT_ENTRY.match(name):
+                if name != stored and not _QT_ENTRY.match(name):
                     raise BackupError(f"백업에 허용되지 않는 항목이 있습니다: {name}")
                 contents[name] = archive.read(name)
                 if hashlib.sha256(contents[name]).hexdigest() != digest:
                     raise BackupError(f"백업이 손상되었습니다: {name}")
-        snapshot.write_bytes(contents.pop(_DATABASE))
+        snapshot.write_bytes(contents.pop(stored))
         with closing(sqlite3.connect(snapshot)) as connection:
             if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise BackupError("백업의 데이터베이스가 손상되었습니다.")
@@ -141,7 +148,7 @@ class BackupService:
 
     def _relocate(self, snapshot: Path) -> int:
         """Upgrade the snapshot and point its QT rows at this computer's folder."""
-        database = SQLiteDatabase(snapshot)
+        database = SQLiteDatabase(snapshot, self._database.content_path)
         database.migrate()
         with database.connection() as connection:
             ids = [row[0] for row in connection.execute("SELECT qt_id FROM qts")]

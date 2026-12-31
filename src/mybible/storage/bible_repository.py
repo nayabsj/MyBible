@@ -54,9 +54,9 @@ class SQLiteBibleRepository:
             rows = connection.execute(
                 "SELECT v.book_id, v.chapter, v.verse, v.verse_end, v.text FROM bible_verses v "
                 "JOIN bible_books b ON b.book_id = v.book_id "
-                "WHERE v.translation_id = ? AND instr(lower(replace(replace(v.text, '[', ''), ']', '')), lower(?)) > 0 "
+                "WHERE v.translation_id = ? AND instr(lower(replace(replace(replace(v.text, '[', ''), ']', ''), '’', char(39))), lower(?)) > 0 "
                 "ORDER BY b.canonical_order, v.chapter, v.verse LIMIT ?",
-                (translation_id, query, limit),
+                (translation_id, query.replace("’", "'"), limit),
             ).fetchall()
         return [
             BibleVerse(BibleReference(translation_id, row["book_id"], row["chapter"], row["verse"], row["verse_end"]), row["text"])

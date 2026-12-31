@@ -76,7 +76,7 @@ def test_restore_recovers_from_a_damaged_database(tmp_path: Path) -> None:
     report = home.backup.restore(archive)
 
     assert home.titles() == ["QT"]
-    assert (report.previous / "mybible.sqlite3").read_bytes().startswith(b"not a database")
+    assert (report.previous / "user.db").read_bytes().startswith(b"not a database")
 
 
 def test_auto_backup_rotates_and_skips_a_damaged_state(tmp_path: Path) -> None:

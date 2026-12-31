@@ -48,7 +48,7 @@ def test_incomplete_file_installs_nothing(tmp_path: Path) -> None:
     assert not SQLiteBibleRepository(database).list_translations()
 
 
-def test_comparison_keeps_every_verse_and_narration_stays_korean(qtbot, tmp_path: Path) -> None:
+def test_comparison_keeps_every_verse_and_narration_follows_the_screen(qtbot, tmp_path: Path) -> None:
     reader = BibleReaderWidget(BibleReaderService(_installed(tmp_path)))
     qtbot.addWidget(reader)
 
@@ -58,9 +58,28 @@ def test_comparison_keeps_every_verse_and_narration_stays_korean(qtbot, tmp_path
 
     reader.translation_combo.setCurrentIndex(1)
     spoken = reader.chapter_verses("GEN", 1)
-    assert spoken[0].reference.translation_id == "KRV"
+    assert spoken[0].reference.translation_id == "KJV"
     reader.mark_speaking(spoken[1].reference)
     assert reader.verse_list.item(1).data(SPEAKING_ROLE)
     reader.verse_list.grab()  # both layouts paint without errors
     reader.resize(1200, 700)
     reader.verse_list.grab()
+
+
+def test_english_search_works_from_the_korean_screen(qtbot, tmp_path: Path) -> None:
+    repository = _installed(tmp_path)
+    repository.upsert_verse(BibleVerse(BibleReference("KJV", "GEN", 2, 1), "the LORD’s [own]"))
+    reader = BibleReaderWidget(BibleReaderService(repository))
+    qtbot.addWidget(reader)
+
+    reader.submit_query("lord's own")
+    assert reader.translation_combo.currentData() == "KJV" and reader.verse_list.count() == 1
+
+    reader.submit_query("태초")
+    assert reader.translation_combo.currentData() == "KRV" and reader.verse_list.count() == 1
+
+    for typed in ("Genesis 1:2", "gen. 1:2", "창 1:2"):
+        reader.submit_query(typed)
+        assert not reader.showing_results and reader.translation_combo.currentData() == "KRV"
+        assert [ref.verse for ref in reader.selected_references()] == [2], typed
+

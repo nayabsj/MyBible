@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QLocale, QObject, Signal
 from PySide6.QtTextToSpeech import QTextToSpeech
 
 from mybible.application.bible_reader import BibleReaderService
@@ -22,6 +22,13 @@ class FakeSpeech(QObject):
         super().__init__()
         self.said: list[str] = []
         self.current = State.Ready
+        self.locale = QLocale("ko_KR")
+
+    def availableLocales(self):
+        return [QLocale("ko_KR"), QLocale("en_US")]
+
+    def setLocale(self, locale) -> None:
+        self.locale = locale
 
     def _set(self, state) -> None:
         if state != self.current:
@@ -120,6 +127,25 @@ def test_starts_at_selected_verse_and_stays_on_the_page_being_browsed(qtbot, tmp
     window.reader.go_to("GEN", 2)
     window.reader.go_to("GEN", 1)
     assert _speaking(window) == [False, True]
+
+
+def test_english_text_is_read_by_an_english_voice(qtbot, tmp_path: Path) -> None:
+    window, speech = _window(qtbot, tmp_path)
+    bible = SQLiteBibleRepository(SQLiteDatabase(tmp_path / "db.sqlite3"))
+    bible.upsert_translation(BibleTranslation("KJV", "King James Version", "en", "KJV", "test", "none"))
+    bible.upsert_verse(BibleVerse(BibleReference("KJV", "GEN", 1, 1), "In the [beginning]"))
+    window.reader.reload()
+
+    window.reader.translation_combo.setCurrentIndex(window.reader.translation_combo.findData("KJV"))
+    window.player.toggle()
+    assert speech.said == ["In the beginning"]
+    assert speech.locale == QLocale("en_US")
+
+    window.player.stop()
+    window.reader.translation_combo.setCurrentIndex(window.reader.translation_combo.findData("t"))
+    window.player.toggle()
+    assert speech.said[-1] == "하나"
+    assert speech.locale == QLocale("ko_KR")
 
 
 def test_player_is_disabled_without_a_korean_voice(qtbot, tmp_path: Path) -> None:

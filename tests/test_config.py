@@ -6,7 +6,7 @@ from mybible.config import AppPaths
 def test_paths_keep_private_data_outside_source_tree(tmp_path: Path) -> None:
     paths = AppPaths.for_root(tmp_path / "MyBible")
 
-    assert paths.database == tmp_path / "MyBible" / "data" / "mybible.sqlite3"
+    assert paths.database == tmp_path / "MyBible" / "data" / "user.db"
     assert paths.qt_markdown == tmp_path / "MyBible" / "data" / "qt"
 
     paths.ensure_directories()

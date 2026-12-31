@@ -1,4 +1,4 @@
-"""Read the installed Bible text aloud with the operating system's Korean voice."""
+"""Read the Bible text aloud with an operating system voice for its language."""
 
 from __future__ import annotations
 
@@ -120,8 +120,21 @@ class BiblePlayer(QWidget):
         if selected:
             first = selected[0].verse
             self._index = next((i for i, v in enumerate(self._verses) if v.reference.overlaps(first, first)), 0)
+        if not self._use_voice(self._verses[self._index]):
+            return
         self.state = _PLAYING
         self._say()
+
+    def _use_voice(self, verse: BibleVerse) -> bool:
+        """Switch the engine to the language of the text, if Windows has a voice for it."""
+        wanted = QLocale(self._reader.language_of(verse.reference.translation_id))
+        voices = [l for l in self._engine.availableLocales() if l.language() == wanted.language()]
+        if not voices:
+            name = QLocale.languageToString(wanted.language())
+            self.now_label.setText(f"{name} 음성이 없습니다. Windows 설정 → 시간 및 언어 → 음성에서 추가하세요.")
+            return False
+        self._engine.setLocale(wanted if wanted in voices else voices[0])
+        return True
 
     def _load(self, book_id: str, chapter: int) -> None:
         self._verses = self._reader.chapter_verses(book_id, chapter)
@@ -131,7 +144,8 @@ class BiblePlayer(QWidget):
         self._spoke = False
         self._show_current()
         text = self._verses[self._index].text
-        self._engine.say(" ".join(body for _, body in split_headings(text) if body))
+        spoken = " ".join(body for _, body in split_headings(text) if body)
+        self._engine.say(spoken.replace("[", "").replace("]", ""))  # KJV italics markers
 
     def _cancel(self) -> None:
         self._spoke = False
@@ -157,6 +171,11 @@ class BiblePlayer(QWidget):
         # Turn the page only if the listener is still looking at what was read.
         watching = (self._reader.book_id, self._reader.chapter) == (current.book_id, current.chapter)
         self._load(*following)
+        if not (self._verses and self._use_voice(self._verses[0])):  # the translation may have changed
+            message = self.now_label.text()
+            self.stop()
+            self.now_label.setText(message)
+            return
         if watching and not self._reader.showing_results:
             self._reader.go_to(*following)
         self._say()

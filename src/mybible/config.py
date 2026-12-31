@@ -37,7 +37,7 @@ class AppPaths:
         data = root / "data"
         return cls(
             root=root,
-            database=data / "mybible.sqlite3",
+            database=data / "user.db",
             qt_markdown=data / "qt",
             backups=data / "backups",
             logs=root / "logs",

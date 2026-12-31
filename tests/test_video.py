@@ -6,11 +6,13 @@ from PySide6.QtWidgets import QWidget
 
 from mybible.application.bible_reader import BibleReaderService
 from mybible.domain.bible import BibleBook, BibleReference, BibleTranslation, BibleVerse
-from mybible.domain.video import parse_time, parse_video_url
+from mybible.domain.video import ChapterVideo, parse_time, parse_video_url
+from mybible.storage import database as database_module
 from mybible.storage.bible_repository import SQLiteBibleRepository
 from mybible.storage.database import SQLiteDatabase
 from mybible.storage.video_repository import VideoRepository
 from mybible.ui.screens.main_window import MainWindow
+from mybible.ui.screens.video_manager import VideoManagerDialog
 
 
 class FakeView(QWidget):
@@ -19,6 +21,12 @@ class FakeView(QWidget):
 
     def setHtml(self, html, base=None) -> None:
         self.html = html
+
+    def page(self):
+        return self
+
+    def runJavaScript(self, script) -> None:
+        self.script = script
 
 
 @pytest.mark.parametrize(("url", "expected"), [
@@ -64,7 +72,7 @@ def test_linked_chapter_plays_until_the_next_chapter_and_stops_when_hidden(qtbot
     assert video.link("https://youtu.be/abcdefghijk", "5:00") is None
     window.reader.go_to("GEN", 1)
     window.toggle_narration()
-    assert "embed/abcdefghijk?autoplay=1&rel=0&start=0&end=300&enablejsapi=1" in video.view.html
+    assert "embed/abcdefghijk?autoplay=1&rel=0&start=0&enablejsapi=1" in video.view.html
 
     window.side_button.setChecked(False)
     assert video.playing is None and video.view.html == ""
@@ -99,6 +107,153 @@ def test_playback_follows_the_chapter_only_while_playing(qtbot, tmp_path: Path) 
     video.play()
     window.reader.go_to("GEN", 2)
     assert video.playing is None and video.view.html == "" and video.screen.isHidden()
+
+
+def test_continuing_is_offered_only_when_a_video_follows(qtbot, tmp_path: Path) -> None:
+    window = _window(qtbot, tmp_path)
+    video = window.video
+    video.link("https://youtu.be/abcdefghijk")
+    assert not video.continue_check.isEnabled() and video.continue_check.isChecked()
+
+    window.reader.go_to("GEN", 2)
+    video.link("https://youtu.be/lmnopqrstuv")
+    assert not video.continue_check.isEnabled()  # the last chapter
+    window.reader.go_to("GEN", 1)
+    assert video.continue_check.isEnabled()
+
+
+def test_a_book_recording_is_not_repeated_for_every_chapter(qtbot, tmp_path: Path) -> None:
+    window = _window(qtbot, tmp_path)
+    video = window.video
+    for chapter in (1, 2):
+        window.reader.go_to("GEN", chapter)
+        video.link("https://youtu.be/abcdefghijk")
+    window.reader.go_to("GEN", 1)
+    video.play()
+    page = video.view.html
+
+    window.reader.go_to("GEN", 2)  # turning the page does not restart the book
+    assert video.view.html == page and video.playing.chapter == 2
+
+    window.reader.go_to("GEN", 1)
+    video.view.titleChanged.emit("ended:1")
+    assert video.playing is None
+
+
+def test_each_edition_has_its_own_videos_edited_from_one_dialog(qtbot, tmp_path: Path) -> None:
+    window = _window(qtbot, tmp_path)
+    bible = SQLiteBibleRepository(SQLiteDatabase(tmp_path / "db.sqlite3"))
+    bible.upsert_translation(BibleTranslation("KJV", "King James Version", "en", "KJV", "test", "none"))
+    bible.upsert_verse(BibleVerse(BibleReference("KJV", "GEN", 1, 1), "text"))
+    window.reader.reload()
+    video = window.video
+    video.link("https://youtu.be/abcdefghijk")
+
+    dialog = VideoManagerDialog(window.reader, window._videos)
+    qtbot.addWidget(dialog)
+    assert dialog.selected() == ("ko", "GEN", 1)
+    assert dialog.url_input.text() == "https://youtu.be/abcdefghijk"
+
+    dialog.select("en", "GEN", 1)
+    assert dialog.url_input.text() == ""
+    dialog.url_input.setText("https://youtu.be/lmnopqrstuv")
+    dialog.start_input.setText("1:05")
+    dialog.save()
+    row = dialog.item("en", "GEN", 1)
+    assert (row.text(1), row.text(2)) == ("https://youtu.be/lmnopqrstuv", "1:05")
+
+    row.setText(1, "https://youtu.be/lmnopqrstuv")  # same video: the start time stays
+    assert window._videos.get("GEN", 1, "en").start_seconds == 65
+    row.setText(2, "abc")  # rejected and put back
+    assert row.text(2) == "1:05"
+
+    video.play()
+    assert "embed/abcdefghijk" in video.view.html
+    window.reader.translation_combo.setCurrentIndex(window.reader.translation_combo.findData("KJV"))
+    assert "embed/lmnopqrstuv" in video.view.html
+
+    dialog.item("en", "GEN", 1).setText(1, "")
+    assert window._videos.get("GEN", 1, "en") is None
+    assert window._videos.get("GEN", 1, "ko") is not None
+
+
+def test_one_recording_moves_between_chapters_without_reloading(qtbot, tmp_path: Path) -> None:
+    window = _window(qtbot, tmp_path)
+    video = window.video
+    video.link("https://youtu.be/abcdefghijk")
+    window.reader.go_to("GEN", 2)
+    video.link("https://youtu.be/abcdefghijk", "5:00")
+    window.reader.go_to("GEN", 1)
+    video.play()
+    page = video.view.html
+    say = lambda seconds: video.view.titleChanged.emit(f"time:1:{seconds}")
+
+    say(0.4)
+    say(299.8)
+    assert window.reader.chapter == 1
+    say(300.2)  # the reading runs into chapter 2
+    assert window.reader.chapter == 2 and video.playing.chapter == 2 and video.view.html == page
+
+    window.reader.go_to("GEN", 1)  # going back jumps inside the video
+    assert video.view.script == "seek(0)" and video.view.html == page
+    say(301.0)  # a report from before the jump
+    assert window.reader.chapter == 1
+    say(0.3)
+
+    video.continue_check.setChecked(False)
+    say(300.1)
+    assert video.playing is None and window.reader.chapter == 1
+
+
+def test_user_changes_lie_over_the_content_and_can_be_dropped(qtbot, tmp_path: Path, monkeypatch) -> None:
+    window = _window(qtbot, tmp_path)
+    shipped = tmp_path / "defaults.csv"
+    shipped.write_text("edition,book_id,chapter,video_id,start_seconds\nko,GEN,1,abcdefghijk,0\n", encoding="utf-8")
+    repository = VideoRepository(SQLiteDatabase(tmp_path / "db.sqlite3"), shipped)
+    repository.seed()
+    repository.delete("GEN", 1)
+    repository.save(ChapterVideo("GEN", 2, "lmnopqrstuv"))
+    repository.seed()  # an unchanged file does not undo the user's changes
+    assert repository.get("GEN", 1) is None
+
+    dialog = VideoManagerDialog(window.reader, repository)
+    qtbot.addWidget(dialog)
+    answers = [False, True, True]
+    monkeypatch.setattr(dialog, "_confirm", lambda *_: answers.pop(0))
+    dialog.restore(2)  # declined
+    assert repository.get("GEN", 1) is None
+    dialog.restore(2)
+    assert repository.get("GEN", 1).video_id == "abcdefghijk" and repository.get("GEN", 2) is None
+    assert dialog.item("ko", "GEN", 2).text(1) == ""
+
+    repository.save(ChapterVideo("GEN", 1, "abcdefghijk", 90))
+    dialog._videos = repository.all()
+    target = tmp_path / "exported.csv"
+    monkeypatch.setattr(dialog, "_choose_export_path", lambda: target)
+    dialog.export_defaults()
+    assert "ko,GEN,1,abcdefghijk,90" in target.read_text(encoding="utf-8")
+    assert repository.differences() == {} and repository.defaults()[("ko", "GEN", 1)].start_seconds == 90
+    repository.seed()
+    assert repository.get("GEN", 1).start_seconds == 90
+
+    shipped.write_text("edition,book_id,chapter,video_id,start_seconds\nko,GEN,2,lmnopqrstuv,0\n", encoding="utf-8")
+    repository.seed()  # updated content arrives
+    assert repository.get("GEN", 1) is None and repository.get("GEN", 2).video_id == "lmnopqrstuv"
+
+
+def test_links_made_before_editions_move_to_the_korean_one(tmp_path: Path, monkeypatch) -> None:
+    database = SQLiteDatabase(tmp_path / "db.sqlite3")
+    with monkeypatch.context() as patch:
+        patch.setattr(database_module, "_SPLIT_VERSION", 9)
+        patch.setattr(database_module.SQLiteDatabase, "_split", lambda self: None)
+        patch.setattr(database_module, "_CONTENT_SCHEMA", ())
+        database.migrate()
+    with database.connection() as connection:
+        connection.execute("INSERT INTO chapter_videos VALUES ('GEN', 1, 'abcdefghijk', 7)")
+
+    database.migrate()
+
+    assert VideoRepository(database).get("GEN", 1, "ko").start_seconds == 7
 
 
 def test_finished_video_turns_to_the_next_chapter(qtbot, tmp_path: Path) -> None:

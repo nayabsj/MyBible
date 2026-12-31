@@ -42,6 +42,7 @@ def stylesheet(theme: str = "light") -> str:
     QScrollBar::handle:vertical:hover {{ background: {colors['text_muted']}; }}
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
     QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+    QCheckBox:disabled {{ color: {colors['text_muted']}; }}
     QSplitter::handle {{ background: {colors['border']}; }}
     """
 

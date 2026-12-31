@@ -38,13 +38,13 @@ MyBible은 개인의 성경 읽기, 듣기, QT, 찬송, 연구 자료, 신앙 �
 
 ### 4.3 QT 편집 UX
 - Quick QT: 성경 읽기 화면을 유지하고 오른쪽 보조 패널에서 간편 작성한다. 현재 선택 구절을 자동 연결한다.
-- Full QT Editor: 왼쪽에 성경 탐색/본문, 오른쪽에 QT 편집기를 나란히 배치한다.
+- Full QT Editor: 창 전체에서 QT를 WYSIWYG으로 편집한다. 저장 원본은 Markdown이다.
 - 화면 전환 및 패널 이동에도 작성 중 내용이 유지되어야 한다.
 - 성경 구절 삽입 시 표시 텍스트뿐 아니라 번역본, 책, 장, 절 범위의 참조 메타데이터를 저장한다.
 - QT 안의 성경 참조를 누르면 해당 본문으로 이동한다.
 
 ### 4.4 Markdown 편집
-- Markdown 직접 편집을 사용한다. WYSIWYG 편집기는 만들지 않는다.
+- Quick QT는 Markdown 원문을, Full QT Editor는 WYSIWYG을 사용한다. 저장 원본은 항상 Markdown이다.
 - 일반 텍스트 입력/붙여넣기와 Markdown 미리보기를 제공한다.
 - Markdown 원본이 QT 본문의 유일한 원본이다.
 - 검색용 평문은 Markdown에서 서식 기호를 제거해 생성하며 재생성 가능해야 한다.

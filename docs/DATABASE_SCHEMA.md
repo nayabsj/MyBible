@@ -83,3 +83,17 @@
 
 ## 3. 성경 식별
 번역본이 달라도 책/장/절의 공통 식별자는 유지한다. 특정 번역본의 저작권/배포권 상태를 데이터셋별로 관리한다.
+
+## 파일 분리
+
+| 파일 | 내용 | 백업 |
+|---|---|---|
+| `data/content.db` | 기본 서비스 데이터: 성경 번역본·책·본문, 장별 영상(`chapter_videos`), 찬송(`hymns`, `hymn_videos`) | 제외 (다시 설치·다운로드) |
+| `data/user.db` | 개인 데이터: QT 색인·태그·구절 연결, 사용자 수정분(`user_videos`, `user_hymns`, `user_hymn_videos`), 스키마 버전 | 포함 |
+
+- 연결을 열 때 `user.db`에 `content.db`를 `content`로 ATTACH한다. 두 파일의 테이블 이름은 겹치지 않는다.
+- `user_videos`는 장 단위로 기본 연결을 덮는다. `video_id`가 NULL이면 해제한 것이다. ‘기본값 복원’은 이 행을 지운다.
+- `user_hymns`에 있는 찬송은 영상 목록 전체가 기본 목록을 대신한다.
+- 기본 영상 목록은 `storage/default_videos.csv`로 배포하며, 파일이 바뀌면 시작할 때 `content.db`에 다시 반영한다.
+- 예전 `mybible.sqlite3`는 `backups/before-split-*.sqlite3`로 복사한 뒤 분리한다.
+

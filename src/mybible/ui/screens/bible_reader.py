@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Callable
 
 from PySide6.QtCore import QSize, Qt, Signal
@@ -180,12 +181,27 @@ class BibleReaderWidget(QWidget):
         return None
 
     def chapter_verses(self, book_id: str, chapter: int) -> list[BibleVerse]:
-        """Verses to read aloud: the Korean text whenever one is installed."""
+        """Verses to read aloud: those of the translation on screen."""
+        translation_id = self.translation_combo.currentData()
+        return list(self._service.verses(translation_id, book_id, chapter)) if translation_id else []
+
+    def language_of(self, translation_id: str) -> str:
+        return next((t.language_code for t in self._translations if t.translation_id == translation_id), "ko")
+
+    def edition(self) -> str:
+        """Which narration videos belong to the text on screen."""
+        return "en" if self.language_of(self.translation_combo.currentData()) == "en" else "ko"
+
+    def books(self) -> list[BibleBook]:
+        return list(self._books)
+
+    def chapters_of(self, language: str, book_id: str) -> list[int]:
+        """Chapter numbers of a book, from that language's text when it is installed."""
         translation_id = next(
-            (t.translation_id for t in self._translations if t.language_code == "ko"),
+            (t.translation_id for t in self._translations if t.language_code == language),
             self.translation_combo.currentData(),
         )
-        return list(self._service.verses(translation_id, book_id, chapter)) if translation_id else []
+        return list(self._service.chapters(translation_id, book_id)) if translation_id else []
 
     def mark_speaking(self, reference: BibleReference | None) -> None:
         """Highlight the verse being read aloud, without changing the selection."""
@@ -208,6 +224,7 @@ class BibleReaderWidget(QWidget):
             else:
                 self.status_label.setText(f"없는 장입니다: {query.strip()}")
             return
+        translation_id = self._search_in(query)
         verses = self._service.search(translation_id, query)
         self.showing_results = True
         self.verse_list.clear()
@@ -221,6 +238,16 @@ class BibleReaderWidget(QWidget):
             texts = self._parallel_texts(chapter)
             parallel = next((text for v, text in zip(chapter, texts) if v.reference == reference), None)
             self._add_verse(verse, label, parallel)
+
+    def _search_in(self, query: str) -> str:
+        """Show the translation written in the language of the words searched for."""
+        language = "ko" if re.search("[가-힣]", query) else "en" if re.search("[A-Za-z]", query) else None
+        current = self.translation_combo.currentData()
+        if language and self.language_of(current) != language:
+            other = next((t.translation_id for t in self._translations if t.language_code == language), None)
+            if other:
+                self.translation_combo.setCurrentIndex(self.translation_combo.findData(other))
+        return self.translation_combo.currentData()
 
     # -- display ---------------------------------------------------------
     def book_name(self, book_id: str) -> str:

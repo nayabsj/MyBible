@@ -14,12 +14,16 @@ from mybible.application.qt import QTService
 from mybible.errors import BackupError, BibleImportValidationError
 from mybible.storage.backup import BackupService
 from mybible.storage.bible_import import BibleArchiveInstaller
+from mybible.storage.hymn_repository import HymnRepository
 from mybible.storage.qt_repository import QTRepository
 from mybible.storage.video_repository import VideoRepository
 from mybible.ui.components.verse_view import DEFAULT_FONT
 from mybible.ui.screens.bible_install import BibleInstallWidget
 from mybible.ui.screens.bible_reader import BibleReaderWidget, ghost_button
+from mybible.ui.screens.hymn_panel import HymnPanel
+from mybible.ui.screens.markdown_web_editor import MarkdownWebEditor
 from mybible.ui.screens.player import BiblePlayer
+from mybible.ui.screens.video_manager import VideoManagerDialog
 from mybible.ui.screens.qt_panel import QTPanel
 from mybible.ui.screens.video_player import VideoPlayer, create_web_view
 from mybible.ui.themes import apply_theme
@@ -37,14 +41,18 @@ class MainWindow(QMainWindow):
         speech: QTextToSpeech | None = None,
         videos: VideoRepository | None = None,
         view_factory=create_web_view,
+        hymns: HymnRepository | None = None,
     ) -> None:
         super().__init__()
+        if qt_service is not None:
+            MarkdownWebEditor.prepare(self)
         self.setWindowTitle("MyBible")
         self.setMinimumSize(960, 640)
         self.resize(1440, 900)
         self._bible_installer = bible_installer
         self._settings = settings
         self._backup = backup
+        self._videos = videos
         self.theme = "light"
         self.reader = BibleReaderWidget(
             bible_reader, linked_verses=qt_repository.linked_verses if qt_repository else None
@@ -57,13 +65,17 @@ class MainWindow(QMainWindow):
             self.side_tabs.addTab(self.qt_panel, "QT")
             self.reader.selection_changed.connect(self.qt_panel.editor.set_selection)
             self.reader.chapter_changed.connect(self.qt_panel.list.set_chapter)
+            self.qt_panel.editor.full_requested.connect(self.open_full_editor)
+            self.qt_panel.editor.back_requested.connect(self.open_quick_qt)
             self.qt_panel.changed.connect(self.reader.refresh_links)
-            self.qt_panel.editor.reference_activated.connect(
-                lambda r: self.reader.go_to(r.book_id, r.chapter, r.verse, r.end_verse)
-            )
+            self.qt_panel.editor.reference_activated.connect(self._show_passage)
             if self.reader.chapter is not None:
                 self.qt_panel.list.set_chapter(self.reader.book_id, self.reader.chapter)
-        resources = QLabel("찬송 · 연구 자료는 이후 단계에서 연결됩니다.")
+        self.hymn_panel: HymnPanel | None = None
+        if hymns is not None:
+            self.hymn_panel = HymnPanel(hymns, view_factory, before_play=self._stop_bible_audio)
+            self.side_tabs.addTab(self.hymn_panel, "찬송")
+        resources = QLabel("연구 자료는 이후 단계에서 연결됩니다.")
         resources.setWordWrap(True)
         resources.setProperty("role", "secondary")
         resources.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -80,10 +92,13 @@ class MainWindow(QMainWindow):
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setSizes([1000, 440])
         self.player = BiblePlayer(self.reader, speech)
+        self.player.play_button.clicked.connect(lambda _=False: self._stop_hymn())
         self.video: VideoPlayer | None = None
         if videos is not None:
-            self.video = VideoPlayer(self.reader, videos, view_factory, before_play=self.player.stop)
+            self.video = VideoPlayer(self.reader, videos, view_factory, before_play=self._before_video)
             side_layout.addWidget(self.video.screen)
+        if self.hymn_panel is not None:
+            side_layout.addWidget(self.hymn_panel.screen)
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -95,7 +110,7 @@ class MainWindow(QMainWindow):
 
         self.navigator_button = ghost_button("☰", "성경 책/장 패널 접기·펼치기")
         self.side_button = ghost_button("QT 패널", "오른쪽 패널 접기·펼치기")
-        self.wide_button = ghost_button("넓게 편집", "Full QT Editor: 본문과 편집기를 나란히 보기")
+        self.wide_button = ghost_button("넓게 편집", "Full QT Editor: 창 전체에서 서식 편집")
         self.theme_button = ghost_button("◐", "밝은/어두운 테마 전환", self.toggle_theme)
         for button in (self.navigator_button, self.side_button, self.wide_button):
             button.setCheckable(True)
@@ -133,6 +148,8 @@ class MainWindow(QMainWindow):
             action.setEnabled(source != "youtube" or self.video is not None)
             group.addAction(action)
             self.narration_actions[source] = action
+        if self.video is not None:
+            settings_menu.addAction("낭독 영상 연결…", self.open_video_manager)
         if self._bible_installer is None and self._backup is None:
             return
         data_menu = settings_menu.addMenu("데이터")
@@ -156,10 +173,33 @@ class MainWindow(QMainWindow):
         if self.video is not None:
             self.video.setVisible(source == "youtube")
 
+    def open_video_manager(self) -> None:
+        self.stop_narration()
+        VideoManagerDialog(self.reader, self._videos, self).exec()
+        self.video.refresh()
+
+    # Only one thing is heard at a time.
+    def _stop_bible_audio(self) -> None:
+        self.player.stop()
+        if self.video is not None:
+            self.video.stop()
+
+    def _before_video(self) -> None:
+        self.player.stop()
+        self._stop_hymn()
+
+    def _stop_hymn(self) -> None:
+        if self.hymn_panel is not None:
+            self.hymn_panel.stop()
+
     def toggle_narration(self) -> None:
+        if self.wide_button.isChecked():
+            return  # the player is hidden in the full editor
+        self._stop_hymn()
         (self.video if self.narration == "youtube" else self.player).toggle()
 
     def stop_narration(self) -> None:
+        self._stop_hymn()
         self.player.stop()
         if self.video is not None:
             self.video.stop()
@@ -188,15 +228,22 @@ class MainWindow(QMainWindow):
         self.qt_panel.new_qt()
 
     def set_full_editor(self, full: bool) -> None:
-        """Widen the same editor in place so the draft is never recreated."""
+        """Give the whole window to the same editor, so the draft is never recreated."""
         if self.qt_panel is None:
             return
         if full:
             self._show_qt()
+            self.stop_narration()  # hidden players must not keep playing
         self.qt_panel.set_wide(full)
-        width = max(self.splitter.width(), 900)
-        side = width * 55 // 100 if full else width * 30 // 100
-        self.splitter.setSizes([width - side, side])
+        self.reader.setVisible(not full)
+        self.side_tabs.tabBar().setVisible(not full)
+        self.player.setVisible(not full and self.narration == "windows")
+        if self.video is not None:
+            self.video.setVisible(not full and self.narration == "youtube")
+
+    def _show_passage(self, reference) -> None:
+        self.wide_button.setChecked(False)
+        self.reader.go_to(reference.book_id, reference.chapter, reference.verse, reference.end_verse)
 
     def _show_qt(self) -> None:
         self.side_button.setChecked(True)
@@ -215,7 +262,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "백업 실패", str(error))
             return
         warning = f"\n주의: 원본 파일이 없는 QT {len(info.missing)}개는 포함되지 않았습니다." if info.missing else ""
-        QMessageBox.information(self, "백업 완료", f"QT {info.qts}개와 데이터베이스를 저장했습니다.\n{info.path}{warning}")
+        QMessageBox.information(self, "백업 완료", f"QT {info.qts}개와 개인 데이터를 저장했습니다. 성경 본문 같은 기본 데이터는 포함되지 않습니다.\n{info.path}{warning}")
 
     def choose_restore(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
@@ -245,6 +292,8 @@ class MainWindow(QMainWindow):
         self.reader.reload()
         if self.video is not None:
             self.video.refresh()
+        if self.hymn_panel is not None:
+            self.hymn_panel.refresh()
         self.statusBar().showMessage(f"복원 완료: QT {report.qts}개. 이전 데이터: {report.previous}")
         return True
 
@@ -264,8 +313,11 @@ class MainWindow(QMainWindow):
         self.theme = theme
         apply_theme(QApplication.instance(), theme)
         self.reader.verse_list.set_theme(theme)
+        if self.qt_panel is not None:
+            self.qt_panel.editor.set_theme(theme)
 
     def _focus_search(self) -> None:
+        self.wide_button.setChecked(False)
         self.reader.search_input.setFocus()
         self.reader.search_input.selectAll()
 
