@@ -35,3 +35,17 @@ def test_klb_ships_a_video_for_every_chapter(tmp_path) -> None:
     videos.seed()
     klb = [video for (edition, _, _), video in videos.all().items() if edition == "klb"]
     assert len(klb) == 1189
+
+
+def test_klb_footnotes_need_the_text_and_are_numbered_by_chapter(tmp_path) -> None:
+    database = SQLiteDatabase(tmp_path / "db.sqlite3")
+    database.migrate()
+    installer = BibleArchiveInstaller(database)
+    notes = tmp_path / "notes.tsv"
+    notes.write_text("REV\t1\t1\t3\t뒤\nREV\t1\t1\t0\t앞\n", encoding="utf-8")
+    with pytest.raises(BibleImportValidationError):
+        installer.install_klb_notes(notes)
+    installer.install_klb(_archive(tmp_path / "all.zip", range(1, len(_BOOKS) + 1)))
+    assert installer.install_klb_notes(notes) == 2
+    verse = SQLiteBibleRepository(database).list_verses("KLB", "REV", 1)[0]
+    assert [(note.marker, note.position, note.text) for note in verse.notes] == [("1", 0, "앞"), ("2", 3, "뒤")]

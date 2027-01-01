@@ -159,6 +159,7 @@ class MainWindow(QMainWindow):
             data_menu.addAction("KJV 본문 설치…", self.choose_kjv)
             data_menu.addAction("NIV (1984) 본문 설치…", self.choose_niv)
             data_menu.addAction("현대인의 성경(KLB) 본문 설치…", self.choose_klb)
+            data_menu.addAction("현대인의 성경 각주 설치…", self.choose_klb_notes)
             data_menu.addAction("현대어성경 본문 설치…", self.choose_hdb)
             data_menu.addAction("표준새번역 본문 설치…", self.choose_nksv)
             data_menu.addAction("쉬운성경 본문 설치…", self.choose_easy)
@@ -410,6 +411,9 @@ class MainWindow(QMainWindow):
     def choose_barun(self) -> None:
         self._choose_text("바른성경", self.install_barun)
 
+    def choose_klb_notes(self) -> None:
+        self._choose_text("현대인의 성경 각주", self.install_klb_notes, "각주 파일 (*.tsv)")
+
     def _choose_text(self, name: str, install, files: str = "텍스트 파일 (*.txt)") -> None:
         path, _ = QFileDialog.getOpenFileName(self, f"{name} 파일 선택", "", files)
         if path:
@@ -435,6 +439,16 @@ class MainWindow(QMainWindow):
 
     def install_barun(self, path: Path) -> bool:
         return self._install_text("바른성경", self._bible_installer.install_barun, path)
+
+    def install_klb_notes(self, path: Path) -> bool:
+        try:
+            count = self._bible_installer.install_klb_notes(path)
+        except (BibleImportValidationError, OSError, UnicodeDecodeError) as error:
+            QMessageBox.warning(self, "각주 설치 실패", str(error))
+            return False
+        self.reader.reload()
+        self.statusBar().showMessage(f"현대인의 성경 각주 {count:,}개를 설치했습니다. ‘각주’ 버튼으로 볼 수 있습니다.")
+        return True
 
     def _install_text(self, name: str, install, path: Path) -> bool:
         try:

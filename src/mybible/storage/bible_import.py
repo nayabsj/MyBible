@@ -249,6 +249,46 @@ class BibleArchiveInstaller:
         self._store(BARUN, rows, report, notes)
         return report
 
+    def install_klb_notes(self, path: Path) -> int:
+        """Add the footnotes ``tools/klb_pdf_notes.py`` placed in the installed 현대인의 성경.
+
+        Each line is ``book, chapter, verse, position, note`` separated by tabs. Installing
+        the text again removes them, since the positions belong to one text.
+        """
+        entries = []
+        try:
+            for line in Path(path).read_text(encoding="utf-8-sig").splitlines():
+                book, chapter, verse, position, note = line.split("\t")
+                entries.append(((book, int(chapter), int(verse)), int(position), note))
+        except ValueError as error:
+            raise BibleImportValidationError("각주 파일의 형식이 아닙니다. 아무것도 설치하지 않았습니다.") from error
+        self._database.migrate()
+        with self._database.connection() as connection:
+            lengths = {
+                (row["book_id"], row["chapter"], row["verse"]): len(row["text"])
+                for row in connection.execute(
+                    "SELECT book_id, chapter, verse, text FROM bible_verses WHERE translation_id = ?", (KLB.translation_id,)
+                )
+            }
+            if not entries or any(position > lengths.get(key, -1) for key, position, _ in entries):
+                raise BibleImportValidationError(
+                    "각주의 위치가 설치된 현대인의 성경과 맞지 않습니다. 본문을 먼저 설치하세요. 아무것도 설치하지 않았습니다."
+                )
+            # Notes are numbered through each chapter; those of a verse follow their places in it.
+            order = {book_id: index for index, (book_id, _) in enumerate(_BOOKS)}
+            entries.sort(key=lambda entry: (order[entry[0][0]], entry[0][1], entry[0][2], entry[1]))
+            rows, marks, numbers = [], {}, {}
+            for key, position, note in entries:
+                marks[key[:2]] = marks.get(key[:2], 0) + 1
+                numbers[key] = numbers.get(key, -1) + 1
+                rows.append((KLB.translation_id, *key, numbers[key], position, str(marks[key[:2]]), note))
+            connection.execute("DELETE FROM verse_notes WHERE translation_id = ?", (KLB.translation_id,))
+            connection.executemany(
+                "INSERT INTO verse_notes (translation_id, book_id, chapter, verse, number, position, marker, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+        return len(rows)
+
     def _numbered_lines(self, path: Path, translation: BibleTranslation):
         """Verse keys and lines of a file that has no references, refusing any other line count."""
         content = Path(path).read_bytes()
