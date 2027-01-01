@@ -81,7 +81,7 @@ def test_linked_chapter_plays_until_the_next_chapter_and_stops_when_hidden(qtbot
     window.toggle_narration()
     assert "embed/abcdefghijk?autoplay=1&rel=0&start=0&enablejsapi=1" in video.view.html
 
-    window.side_button.setChecked(False)
+    window.show_page("dashboard")  # the video is under the Bible text
     assert video.playing is None and video.view.html == ""
 
 
@@ -299,3 +299,18 @@ def test_a_video_that_cannot_be_played_says_so(qtbot, tmp_path: Path) -> None:
     assert video.playing is not None
     video.view.titleChanged.emit(f"error:{video._token}:5")
     assert video.playing is None and "재생할 수 없습니다 (YouTube 오류 5)" in video.now_label.text()
+
+
+def test_the_picture_can_be_hidden_while_it_plays_and_the_choice_is_kept(qtbot, tmp_path: Path) -> None:
+    settings = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    first = _window(qtbot, tmp_path, settings)
+    assert first.video.hide_check.isChecked()
+    _link(first, "abcdefghijk")
+    first.toggle_narration()
+    assert first.video.playing and not first.video.screen.isHidden()
+    assert first.video.screen.maximumHeight() == 1
+
+    first.video.hide_check.setChecked(False)
+    assert first.video.screen.minimumHeight() == 200
+    first.close()
+    assert not _window(qtbot, tmp_path, settings).video.hide_check.isChecked()

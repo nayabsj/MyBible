@@ -97,3 +97,16 @@
 - 기본 영상 목록은 `storage/default_videos.csv`로 배포하며, 파일이 바뀌면 시작할 때 `content.db`에 다시 반영한다.
 - 예전 `mybible.sqlite3`는 `backups/before-split-*.sqlite3`로 복사한 뒤 분리한다.
 
+## 읽기 표시 (user.db)
+
+없으면 시작할 때 만든다. 백업에 포함된다.
+
+- `highlights(book_id, chapter, verse, translation_id, start_pos, end_pos, color, text, created_at)`: 형광펜. `start_pos=end_pos=0`은 절 전체이며 모든 번역에 보인다. 그 밖의 위치는 화면에 보이는 본문의 글자 수이고 해당 번역에만 보인다.
+- `bookmarks(book_id, chapter, verse, created_at)`: 즐겨찾기.
+- `history(id, book_id, chapter, visited_at)`: 방문 기록. 최근 500건을 남긴다.
+- `reading_plans(plan_id, name, year, created_at)`, `reading_rows(plan_id, seq, line)`: 성경통독표. `line`은 `Day 1 | 창 1-3 | 마 1` 형식이고 `seq`가 0인 줄이 Day 1이다. `year`는 쓰지 않는다.
+- `reading_marks(plan_id, seq, cell, idx, count)`: 칸 안 장별 읽은 횟수(1~9).
+- `reading_log(id, batch, plan_id, seq, cell, idx, book_id, chapter, part, read_at)`: 읽은 시각. `batch` 하나가 한 번의 표시이며 통계와 되돌리기에 쓴다.
+- `reading_meta(key, value)`: 예제 통독표를 한 번만 넣기 위한 표시.
+
+문서 페이지에 넣은 파일은 `data/documents`에 사본으로 두며 백업에 함께 넣는다.

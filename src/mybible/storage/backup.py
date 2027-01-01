@@ -1,8 +1,8 @@
-"""Backup and restore of the user database and QT Markdown sources.
+"""Backup and restore of the user database, QT Markdown sources and documents.
 
 Content is not included: it can be installed again.  A backup is one ZIP holding
-a consistent user database snapshot, every ``.md`` file
-and a manifest of their hashes.  Restore verifies the whole archive before it
+a consistent user database snapshot, every ``.md`` file,
+the files kept under 문서, and a manifest of their hashes.  Restore verifies the whole archive before it
 touches live data, keeps a copy of the current data, and never deletes a QT file.
 """
 
@@ -27,6 +27,7 @@ _DATABASE = "user.db"
 _LEGACY = "mybible.sqlite3"  # backups made before the split hold everything
 _MANIFEST = "manifest.json"
 _QT_ENTRY = re.compile(r"^qt/[^/\\:]+\.md$")
+_DOCUMENT_ENTRY = re.compile(r"^documents/(?!\.\.?$)[^/\\:]+$")
 AUTO_BACKUPS_KEPT = 14
 
 
@@ -48,8 +49,11 @@ def _stamp() -> str:
 
 
 class BackupService:
-    def __init__(self, database: SQLiteDatabase, qt_root: Path, backup_dir: Path) -> None:
+    def __init__(
+        self, database: SQLiteDatabase, qt_root: Path, backup_dir: Path, documents: Path | None = None
+    ) -> None:
         self._database = database
+        self._documents = Path(documents) if documents else None
         self._qt_root = Path(qt_root)
         self.backup_dir = Path(backup_dir)
 
@@ -66,6 +70,9 @@ class BackupService:
                 contents = {_DATABASE: snapshot.read_bytes()}
                 for path in sorted(self._qt_root.glob("*.md")):
                     contents[f"qt/{path.name}"] = path.read_bytes()
+                if self._documents and self._documents.is_dir():
+                    for path in sorted(p for p in self._documents.iterdir() if p.is_file()):
+                        contents[f"documents/{path.name}"] = path.read_bytes()
             missing = tuple(qt_id for qt_id in ids if f"qt/{qt_id}.md" not in contents)
             manifest = {
                 "app": "MyBible",
@@ -90,15 +97,18 @@ class BackupService:
                 rows = connection.execute("SELECT qt_id FROM qts").fetchall()
                 changed = connection.execute(
                     "SELECT EXISTS (SELECT 1 FROM user_videos) OR EXISTS (SELECT 1 FROM user_hymns)"
+                    " OR EXISTS (SELECT 1 FROM highlights) OR EXISTS (SELECT 1 FROM bookmarks)"
+                    " OR EXISTS (SELECT 1 FROM reading_log)"
                 ).fetchone()[0]
         except sqlite3.Error as error:
             raise BackupError(f"백업하지 못했습니다: {error}") from error
-        if not (rows or changed):
+        documents = bool(self._documents and self._documents.is_dir() and any(self._documents.iterdir()))
+        if not (rows or changed or documents):
             return None
         # A damaged state must not replace a good backup made earlier today.
         lost = [row[0] for row in rows if not (self._qt_root / f"{row[0]}.md").is_file()]
         if lost:
-            raise BackupError(f"QT 원본 {len(lost)}개를 찾을 수 없어 자동 백업을 건너뛰었습니다.")
+            raise BackupError(f"노트 원본 {len(lost)}개를 찾을 수 없어 자동 백업을 건너뛰었습니다.")
         info = self.create(self.backup_dir / f"auto-{datetime.now():%Y-%m-%d}.zip")
         for old in sorted(self.backup_dir.glob("auto-*.zip"))[:-AUTO_BACKUPS_KEPT]:
             old.unlink(missing_ok=True)
@@ -113,7 +123,13 @@ class BackupService:
                 previous = self._keep_current()
                 self._qt_root.mkdir(parents=True, exist_ok=True)
                 for name, data in files.items():
-                    target = self._qt_root / name.removeprefix("qt/")
+                    if name.startswith("documents/"):
+                        if self._documents is None:
+                            continue
+                        self._documents.mkdir(parents=True, exist_ok=True)
+                        target = self._documents / name.removeprefix("documents/")
+                    else:
+                        target = self._qt_root / name.removeprefix("qt/")
                     partial = target.with_name(target.name + ".tmp")
                     partial.write_bytes(data)
                     partial.replace(target)
@@ -133,7 +149,7 @@ class BackupService:
                 raise BackupError("MyBible 백업 파일이 아닙니다.")
             contents: dict[str, bytes] = {}
             for name, digest in manifest["files"].items():
-                if name != stored and not _QT_ENTRY.match(name):
+                if name != stored and not (_QT_ENTRY.match(name) or _DOCUMENT_ENTRY.match(name)):
                     raise BackupError(f"백업에 허용되지 않는 항목이 있습니다: {name}")
                 contents[name] = archive.read(name)
                 if hashlib.sha256(contents[name]).hexdigest() != digest:
@@ -154,7 +170,7 @@ class BackupService:
             ids = [row[0] for row in connection.execute("SELECT qt_id FROM qts")]
             for qt_id in ids:
                 if not _QT_ENTRY.match(f"qt/{qt_id}.md"):
-                    raise BackupError("백업에 잘못된 QT 식별자가 있습니다.")
+                    raise BackupError("백업에 잘못된 노트 식별자가 있습니다.")
                 connection.execute(
                     "UPDATE qts SET markdown_path = ? WHERE qt_id = ?", (str(self._qt_root / f"{qt_id}.md"), qt_id)
                 )

@@ -20,7 +20,7 @@ def test_explicit_qt_save_keeps_markdown_as_source_and_metadata_separate(tmp_pat
     assert source.read_text(encoding="utf-8") == "# 묵상\n\n**원문**"
     loaded = repository.get(saved.qt_id)
     assert loaded is not None
-    assert loaded.title == "제목 없는 QT"
+    assert loaded.title == "제목 없는 노트"
     assert loaded.references == (BibleReference("krv", "GEN", 1, 1),)
     with database.connection() as connection:
         indexed = connection.execute("SELECT plain_text_index FROM qts WHERE qt_id = ?", (saved.qt_id,)).fetchone()[0]

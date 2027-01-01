@@ -95,7 +95,7 @@ class BibleInstallWidget(QWidget):
         try:
             report = self._installer.install(
                 self._archive_path,
-                BibleTranslation("kor-krv-user", "성경전서 개역개정판", "ko", "KRV", "user-installed", "© 대한성서공회 1998; user-provided local archive"),
+                BibleTranslation("kor-krv-user", "성경전서 개역개정판", "ko", "개역개정", "user-installed", "© 대한성서공회 1998; user-provided local archive"),
                 confirm_rights=self.rights_checkbox.isChecked(),
                 allow_partial=self.partial_checkbox.isChecked(),
             )

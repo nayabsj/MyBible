@@ -20,7 +20,7 @@ class QTService:
         now = datetime.now(UTC)
         existing = self._repository.get(qt_id) if qt_id else None
         document = QTDocument(
-            qt_id=qt_id or str(uuid4()), title=title.strip() or "제목 없는 QT", markdown=markdown,
+            qt_id=qt_id or str(uuid4()), title=title.strip() or "제목 없는 노트", markdown=markdown,
             created_at=existing.created_at if existing else now, updated_at=now,
             visibility=existing.visibility if existing else "private", references=references, tags=tags,
         )

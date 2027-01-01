@@ -43,6 +43,10 @@ class AppPaths:
             logs=root / "logs",
         )
 
+    @property
+    def documents(self) -> Path:
+        return self.database.parent / "documents"
+
     def ensure_directories(self) -> None:
         """Create application directories without creating or modifying QT files."""
         for directory in (self.database.parent, self.qt_markdown, self.backups, self.logs):

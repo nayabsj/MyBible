@@ -119,10 +119,10 @@ class QTEditorWidget(QWidget):
         self.save_button = QPushButton("저장")
         self.save_button.setToolTip("저장 (Ctrl+S)")
         self.save_button.clicked.connect(lambda _=False: self.save())
-        self.copy_button = QPushButton("새 QT로 저장")
+        self.copy_button = QPushButton("새 노트로 저장")
         self.copy_button.clicked.connect(lambda _=False: self.save_as_new())
         self.copy_button.hide()
-        self.link_button = ghost_button("선택 절 연결", "본문에서 선택한 절을 이 QT에 연결", self.link_selection)
+        self.link_button = ghost_button("절 연결", "본문에서 선택한 절을 이 노트에 연결", self.link_selection)
         self.unlink_button = ghost_button("연결 해제", "연결한 구절을 모두 해제", self.clear_references)
         self.quote_button = ghost_button("말씀 인용", "선택한 절을 인용문으로 삽입하고 연결", self.quote_selection)
         self.open_button = ghost_button("본문 보기", "연결된 구절로 이동", self.show_reference)
@@ -132,6 +132,29 @@ class QTEditorWidget(QWidget):
         self.back_button = ghost_button("← 성경으로", "성경 본문 화면으로 돌아가기", self.back_requested.emit)
         self.edit_button = ghost_button("간단 수정", "여기에서 Markdown 원문 수정", self.start_editing)
         self.full_button = ghost_button("전체 편집", "창 전체에서 서식 편집", self.full_requested.emit)
+
+        # Markdown marks for the source box; the full editor has its own toolbar.
+        self.format_bar = QWidget()
+        bar = QHBoxLayout(self.format_bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(0)
+        for label, tip, action in (
+            ("B", "굵게 (Ctrl+B)", lambda: self.wrap_selection("**")),
+            ("I", "기울임 (Ctrl+I)", lambda: self.wrap_selection("*")),
+            ("S", "취소선", lambda: self.wrap_selection("~~")),
+            ("H", "제목", lambda: self.prefix_lines("## ")),
+            ("•", "글머리 목록", lambda: self.prefix_lines("- ")),
+            ("1.", "번호 목록", lambda: self.prefix_lines("1. ")),
+            ("☐", "할 일 목록", lambda: self.prefix_lines("- [ ] ")),
+            ("❝", "인용", lambda: self.prefix_lines("> ")),
+            ("링크", "링크", lambda: self.wrap_selection("[", "](https://)")),
+            ("─", "구분선", lambda: self.insert_block("---")),
+        ):
+            bar.addWidget(ghost_button(label, tip, action))
+        bar.addStretch()
+        for keys, mark in (("Ctrl+B", "**"), ("Ctrl+I", "*")):
+            key = QShortcut(QKeySequence(keys), self.markdown_input, lambda mark=mark: self.wrap_selection(mark))
+            key.setContext(Qt.ShortcutContext.WidgetShortcut)
 
         header = QHBoxLayout()
         header.addWidget(self.back_button)
@@ -156,6 +179,7 @@ class QTEditorWidget(QWidget):
         layout.addWidget(self.tags_input)
         layout.addWidget(self.reference_label)
         layout.addLayout(reference_row)
+        layout.addWidget(self.format_bar)
         layout.addWidget(self.splitter, 1)
         self._layout = layout
         layout.addLayout(footer)
@@ -172,6 +196,36 @@ class QTEditorWidget(QWidget):
         self._show_references()
         self._set_status("저장되지 않음")
         self._render()
+
+    # -- formatting ------------------------------------------------------
+    def wrap_selection(self, before: str, after: str | None = None) -> None:
+        cursor = self.markdown_input.textCursor()
+        after = before if after is None else after
+        text = cursor.selectedText().replace("\u2029", "\n")
+        cursor.insertText(before + text + after)
+        if not text:
+            cursor.setPosition(cursor.position() - len(after))
+        self.markdown_input.setTextCursor(cursor)
+        self.markdown_input.setFocus()
+
+    def prefix_lines(self, prefix: str) -> None:
+        cursor = self.markdown_input.textCursor()
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        document = self.markdown_input.document()
+        block, last = document.findBlock(start), document.findBlock(end)
+        cursor.beginEditBlock()
+        while block.isValid() and block.blockNumber() <= last.blockNumber():
+            line = self.markdown_input.textCursor()
+            line.setPosition(block.position())
+            line.insertText(prefix)
+            block = block.next()
+        cursor.endEditBlock()
+        self.markdown_input.setFocus()
+
+    def insert_block(self, text: str) -> None:
+        cursor = self.markdown_input.textCursor()
+        cursor.insertText(("" if cursor.atStart() else "\n\n") + text + "\n\n")
+        self.markdown_input.setFocus()
 
     # -- layout ----------------------------------------------------------
     def set_compact(self, compact: bool) -> None:
@@ -201,6 +255,7 @@ class QTEditorWidget(QWidget):
         viewing = self._compact and not self._editing
         source = not rich and not viewing and (full or not self.preview_button.isChecked())
         self.markdown_input.setVisible(source)
+        self.format_bar.setVisible(source)
         self.preview.setVisible(not rich and not full and not source)
         self.splitter.setVisible(not rich)
         if self.rich is not None:
@@ -364,7 +419,7 @@ class QTEditorWidget(QWidget):
     def ask_unsaved(self) -> str:
         buttons = QMessageBox.StandardButton
         answer = QMessageBox.question(
-            self, "저장되지 않은 QT", "작성 중인 내용을 저장할까요?",
+            self, "저장되지 않은 노트", "작성 중인 내용을 저장할까요?",
             buttons.Save | buttons.Discard | buttons.Cancel, buttons.Save,
         )
         return {buttons.Save: "save", buttons.Discard: "discard"}.get(answer, "cancel")
@@ -382,7 +437,7 @@ class QTEditorWidget(QWidget):
                 tags=tags, qt_id=self.qt_id, expected_source=self._source,
             )
         except QTSourceChangedError:
-            self._set_status("저장 실패: 파일이 앱 밖에서 변경되었습니다. 원본은 그대로 두었습니다. ‘새 QT로 저장’을 사용하세요.", "danger")
+            self._set_status("저장 실패: 파일이 앱 밖에서 변경되었습니다. 원본은 그대로 두었습니다. ‘새 노트로 저장’을 사용하세요.", "danger")
             self.copy_button.show()
             return False
         except _SAVE_ERRORS as error:

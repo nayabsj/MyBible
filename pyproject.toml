@@ -16,7 +16,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "mybible.ui" = ["editor/*"]
-"mybible.storage" = ["default_videos.csv"]
+"mybible.storage" = ["default_videos.csv", "default_plan_365.txt", "default_plan_17weeks.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

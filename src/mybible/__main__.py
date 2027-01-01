@@ -15,6 +15,8 @@ from mybible.storage.bible_import import BibleArchiveInstaller
 from mybible.storage.qt_repository import QTRepository
 from mybible.storage.video_repository import VideoRepository
 from mybible.storage.hymn_repository import HymnRepository
+from mybible.storage.reading_repository import ReadingRepository
+from mybible.storage.study_repository import StudyRepository
 from mybible.application.qt import QTService
 from mybible.storage.database import SQLiteDatabase
 from mybible.storage.legacy import adopt_legacy_database
@@ -34,12 +36,16 @@ def main() -> int:
     database.migrate()
     videos = VideoRepository(database)
     videos.seed()
+    reading = ReadingRepository(database)
+    reading.seed_examples()
     apply_theme(application, "light")
     qt_repository = QTRepository(database, paths.qt_markdown)
     window = MainWindow(BibleReaderService(SQLiteBibleRepository(database)), BibleArchiveInstaller(database), QTService(qt_repository), qt_repository, QSettings("MyBible", "MyBible"),
-                        BackupService(database, paths.qt_markdown, paths.backups),
+                        BackupService(database, paths.qt_markdown, paths.backups, paths.documents),
                         create_speech_engine(application), videos,
-                        hymns=HymnRepository(database))
+                        hymns=HymnRepository(database),
+                        study=StudyRepository(database), documents=paths.documents,
+                        reading=reading)
     window.show()
     return application.exec()
 

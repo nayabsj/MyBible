@@ -1,7 +1,8 @@
 """Chapter reading from YouTube through the official embedded player.
 
-The video stays visible while it plays and stops when it cannot be seen, as
-YouTube's developer policies require.  No API key is used.
+Playback stops when its page is left.  The picture can be hidden for listening
+only, at the user's choice; note that YouTube's developer policies ask for the
+player to stay visible.  No API key is used.
 """
 
 from __future__ import annotations
@@ -89,15 +90,28 @@ class VideoPlayer(QWidget):
         self.play_button = ghost_button("▶ 낭독", "이 장의 영상 재생 / 정지 (Ctrl+P)", self.toggle)
         self.now_label = QLabel()
         self.now_label.setProperty("role", "secondary")
+        self.hide_check = QCheckBox("영상 숨기기")
+        self.hide_check.setToolTip("화면 없이 소리만 듣습니다")
+        self.hide_check.toggled.connect(self._size_screen)
         self.continue_check = QCheckBox("다음 장 이어 재생")
         self.continue_check.setChecked(True)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.play_button)
         layout.addWidget(self.now_label, 1)
+        layout.addWidget(self.hide_check)
         layout.addWidget(self.continue_check)
         reader.chapter_changed.connect(self._follow)
         self.refresh()
+
+    def _size_screen(self, hidden: bool) -> None:
+        """A hidden picture keeps one line of height: a browser that is not shown at all may not play."""
+        if hidden:
+            self.screen.setMinimumSize(0, 0)
+            self.screen.setFixedHeight(1)
+        else:
+            self.screen.setMinimumSize(240, 200)
+            self.screen.setMaximumHeight(16777215)  # Qt's "no limit"
 
     def current(self) -> ChapterVideo | None:
         if self._reader.chapter is None:

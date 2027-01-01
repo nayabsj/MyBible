@@ -14,6 +14,13 @@ from mybible.errors import QTSourceChangedError
 from mybible.storage.database import SQLiteDatabase
 
 
+def _canonical(reference: BibleReference | None, books: dict[str, int]) -> tuple[int, int, int]:
+    """Sort key in Bible order; notes without a place come last."""
+    if reference is None:
+        return 999, 0, 0
+    return books.get(reference.book_id, 998), reference.chapter, reference.verse
+
+
 class QTRepository:
     def __init__(self, database: SQLiteDatabase, markdown_root: Path) -> None:
         self._database = database
@@ -44,10 +51,12 @@ class QTRepository:
             tags=tuple(item["tag_name"] for item in tags),
         )
 
-    def list_summaries(self, query: str = "", book_id: str | None = None, chapter: int | None = None) -> list[QTSummary]:
+    def list_summaries(
+        self, query: str = "", book_id: str | None = None, chapter: int | None = None, order: str = "updated"
+    ) -> list[QTSummary]:
         """Search title, body and tags, optionally limited to QTs linked to one chapter."""
         term = f"%{query.strip()}%"
-        sql = """SELECT qt_id, title, updated_at, visibility FROM qts
+        sql = """SELECT qt_id, title, updated_at, visibility, substr(plain_text_index, 1, 80) AS snippet FROM qts
             WHERE (title LIKE ? OR plain_text_index LIKE ?
                    OR EXISTS (SELECT 1 FROM qt_tags t WHERE t.qt_id = qts.qt_id AND t.tag_name LIKE ?))"""
         values: list[object] = [term, term, term]
@@ -56,8 +65,25 @@ class QTRepository:
                 AND r.book_id = ? AND ? BETWEEN r.chapter_start AND r.chapter_end)"""
             values += [book_id, chapter]
         with self._database.connection() as connection:
-            rows = connection.execute(sql + " ORDER BY updated_at DESC", values).fetchall()
-        return [QTSummary(row["qt_id"], row["title"], datetime.fromisoformat(row["updated_at"]), row["visibility"]) for row in rows]
+            orders = {"updated": "updated_at DESC", "created": "created_at DESC", "title": "title COLLATE NOCASE",
+                      "bible": "updated_at DESC"}
+            rows = connection.execute(f"{sql} ORDER BY {orders[order]}", values).fetchall()
+            firsts: dict[str, BibleReference] = {}
+            for item in connection.execute(
+                "SELECT qt_id, translation_id, book_id, chapter_start, verse_start, verse_end FROM qt_references ORDER BY rowid"
+            ):
+                firsts.setdefault(item["qt_id"], BibleReference(
+                    item["translation_id"], item["book_id"], item["chapter_start"], item["verse_start"],
+                    item["verse_end"] if item["verse_end"] > item["verse_start"] else None,
+                ))
+            if order == "bible":
+                books = {r["book_id"]: r["canonical_order"] for r in connection.execute("SELECT * FROM bible_books")}
+                rows = sorted(rows, key=lambda row: _canonical(firsts.get(row["qt_id"]), books))
+        return [
+            QTSummary(row["qt_id"], row["title"], datetime.fromisoformat(row["updated_at"]), row["visibility"],
+                      row["snippet"], firsts.get(row["qt_id"]))
+            for row in rows
+        ]
 
     def linked_verses(self, book_id: str, chapter: int) -> set[int]:
         with self._database.connection() as connection:

@@ -28,3 +28,16 @@ def test_migrate_rejects_database_from_a_newer_application(tmp_path: Path) -> No
 
     with pytest.raises(DatabaseMigrationError, match="newer"):
         database.migrate()
+
+
+def test_the_installed_korean_text_is_labelled_in_korean(tmp_path) -> None:
+    database = SQLiteDatabase(tmp_path / "user.db")
+    database.migrate()
+    with database.connection() as connection:
+        connection.execute(
+            "INSERT INTO bible_translations (translation_id, name, language_code, abbreviation, license_status, source_info) "
+            "VALUES ('kor-krv-user', 'n', 'ko', 'KRV', 'l', 's')"
+        )
+    database.migrate()
+    with database.connection() as connection:
+        assert connection.execute("SELECT abbreviation FROM bible_translations").fetchone()[0] == "개역개정"

@@ -42,7 +42,7 @@ def test_unsaved_input_survives_switching_editor_layouts(qtbot, tmp_path: Path) 
     window.open_quick_qt()
     editor.markdown_input.setPlainText("저장 전 입력")
     window.open_full_editor()
-    window.side_button.setChecked(False)
+    window.close_side(0)
     window.open_quick_qt()
     assert window.qt_panel.editor is editor
     assert editor.markdown_input.toPlainText() == "저장 전 입력"

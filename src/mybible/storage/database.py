@@ -163,6 +163,9 @@ _CONTENT_SCHEMA = (
         is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
         PRIMARY KEY (number, video_id), FOREIGN KEY (number) REFERENCES hymns(number) ON DELETE CASCADE)""",
     "CREATE TABLE IF NOT EXISTS content.content_info (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    # Shown on tabs and menus; text installed earlier was labelled "KRV".
+    "UPDATE OR IGNORE content.bible_translations SET abbreviation = '개역개정' "
+    "WHERE translation_id = 'kor-krv-user' AND abbreviation = 'KRV'",
 )
 
 # The user's changes. A video row without an id hides the link; a hymn row
@@ -178,6 +181,31 @@ _USER_OVERRIDES = (
         number INTEGER NOT NULL, video_id TEXT NOT NULL, label TEXT NOT NULL,
         is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
         PRIMARY KEY (number, video_id), FOREIGN KEY (number) REFERENCES user_hymns(number) ON DELETE CASCADE)""",
+)
+
+# The reader's own marks; added when missing, so no version step is needed.
+_USER_TABLES = (
+    """CREATE TABLE IF NOT EXISTS main.reading_plans (
+        plan_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, year INTEGER NOT NULL, created_at TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS main.reading_rows (
+        plan_id INTEGER NOT NULL, seq INTEGER NOT NULL, line TEXT NOT NULL, PRIMARY KEY (plan_id, seq))""",
+    """CREATE TABLE IF NOT EXISTS main.reading_marks (
+        plan_id INTEGER NOT NULL, seq INTEGER NOT NULL, cell INTEGER NOT NULL, idx INTEGER NOT NULL,
+        count INTEGER NOT NULL CHECK (count BETWEEN 1 AND 9), PRIMARY KEY (plan_id, seq, cell, idx))""",
+    """CREATE TABLE IF NOT EXISTS main.reading_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, batch TEXT NOT NULL, plan_id INTEGER, seq INTEGER, cell INTEGER,
+        idx INTEGER, book_id TEXT NOT NULL, chapter INTEGER NOT NULL, part TEXT NOT NULL, read_at TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS main.reading_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS main.highlights (
+        book_id TEXT NOT NULL, chapter INTEGER NOT NULL, verse INTEGER NOT NULL, translation_id TEXT NOT NULL,
+        start_pos INTEGER NOT NULL DEFAULT 0, end_pos INTEGER NOT NULL DEFAULT 0, color TEXT NOT NULL,
+        text TEXT NOT NULL, created_at TEXT NOT NULL,
+        PRIMARY KEY (book_id, chapter, verse, translation_id, start_pos, end_pos))""",
+    """CREATE TABLE IF NOT EXISTS main.bookmarks (
+        book_id TEXT NOT NULL, chapter INTEGER NOT NULL, verse INTEGER NOT NULL, created_at TEXT NOT NULL,
+        PRIMARY KEY (book_id, chapter, verse))""",
+    """CREATE TABLE IF NOT EXISTS main.history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, book_id TEXT NOT NULL, chapter INTEGER NOT NULL, visited_at TEXT NOT NULL)""",
 )
 
 _BIBLE_COLUMNS = {
@@ -275,7 +303,7 @@ class SQLiteDatabase:
         if version < _SPLIT_VERSION:
             self._split()
         with self.connection() as connection:
-            for statement in _CONTENT_SCHEMA:
+            for statement in (*_CONTENT_SCHEMA, *_USER_TABLES):
                 connection.execute(statement)
         self._allow_any_edition()
 

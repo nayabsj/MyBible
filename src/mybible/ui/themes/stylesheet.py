@@ -42,6 +42,20 @@ def stylesheet(theme: str = "light") -> str:
     QScrollBar::handle:vertical:hover {{ background: {colors['text_muted']}; }}
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
     QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+    QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 0; }}
+    QScrollBar::handle:horizontal {{ background: {colors['border']}; border-radius: 4px; min-width: 32px; }}
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
+    QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
+    QPushButton::menu-indicator {{ image: none; width: 0; }}
+    QFrame[sidebar='true'] {{ background: {colors['surface_muted']}; border: 0; border-right: 1px solid {colors['border']}; }}
+    QFrame[sidebar='true'] QWidget {{ background: transparent; }}
+    QFrame[sidebar='true'] QLineEdit {{ background: {colors['surface']}; }}
+    QFrame[sidebar='true'] QPushButton {{ color: {colors['text_primary']}; font-weight: 400; text-align: left; min-height: 30px; padding: 0 10px; }}
+    QFrame[sidebar='true'] QPushButton:hover {{ background: {colors['primary_subtle']}; }}
+    QFrame[sidebar='true'] QPushButton:checked {{ background: {colors['primary_subtle']}; color: {colors['primary']}; font-weight: 600; }}
+    QToolTip {{ background: {colors['surface']}; color: {colors['text_primary']}; border: 1px solid {colors['border']}; }}
+    QTableWidget {{ background: {colors['surface']}; border: 0; }}
+    QHeaderView::section {{ background: {colors['surface']}; color: {colors['text_secondary']}; border: 0; border-bottom: 1px solid {colors['border']}; padding: 6px; font-weight: 600; }}
     QCheckBox:disabled {{ color: {colors['text_muted']}; }}
     QSplitter::handle {{ background: {colors['border']}; }}
     """

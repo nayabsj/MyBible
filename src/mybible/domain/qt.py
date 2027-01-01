@@ -30,3 +30,5 @@ class QTSummary:
     title: str
     updated_at: datetime
     visibility: str
+    snippet: str = ""
+    reference: BibleReference | None = None  # the first place it is linked to
