@@ -148,6 +148,10 @@ _CONTENT_SCHEMA = (
         PRIMARY KEY (translation_id, book_id, chapter, verse),
         FOREIGN KEY (translation_id) REFERENCES bible_translations(translation_id),
         FOREIGN KEY (book_id) REFERENCES bible_books(book_id))""",
+    """CREATE TABLE IF NOT EXISTS content.verse_notes (
+        translation_id TEXT NOT NULL, book_id TEXT NOT NULL, chapter INTEGER NOT NULL, verse INTEGER NOT NULL,
+        number INTEGER NOT NULL, position INTEGER NOT NULL CHECK (position >= 0), marker TEXT NOT NULL, note TEXT NOT NULL,
+        PRIMARY KEY (translation_id, book_id, chapter, verse, number))""",
     """CREATE TABLE IF NOT EXISTS content.chapter_videos (
         edition TEXT NOT NULL, book_id TEXT NOT NULL,
         chapter INTEGER NOT NULL CHECK (chapter > 0), video_id TEXT NOT NULL,

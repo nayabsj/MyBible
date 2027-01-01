@@ -23,6 +23,23 @@ _COLUMN_GAP = 20
 _SIDE_BY_SIDE_WIDTH = 520  # narrower verse bodies stack the two translations
 
 
+_MARK = 0xE000  # stands in for a note's mark while the text is split and escaped
+
+
+def _marked(verse: BibleVerse) -> str:
+    text = verse.text
+    for number in reversed(range(len(verse.notes))):
+        position = verse.notes[number].position
+        text = text[:position] + chr(_MARK + number) + text[position:]
+    return text
+
+
+def _with_marks(html: str, verse: BibleVerse, color: str) -> str:
+    for number, note in enumerate(verse.notes):
+        html = html.replace(chr(_MARK + number), f"<sup style='color:{color}'>{escape(note.marker)}</sup>")
+    return html
+
+
 def _body_html(translation_id: str, body: str) -> str:
     html = escape(body)
     # The KJV prints the words its translators supplied in italics.
@@ -51,12 +68,17 @@ class _VerseDelegate(QStyledItemDelegate):
         size = self._view.font_size
         number_width = size * (7 if index.data(LABEL_ROLE) else 4)
         html = ""
-        for heading, body in split_headings(verse.text):
+        for heading, body in split_headings(_marked(verse)):
             if heading:
                 gap = size // 2 if html else 0
                 html += f"<p style='margin:{gap}px 0 {size // 2 + 4}px 0; font-weight:700; color:{colors['text_primary']}'>{escape(heading)}</p>"
             if body:
                 html += f"<p style='margin:0; line-height:150%; color:{colors['text_primary']}'>{_body_html(verse.reference.translation_id, body)}</p>"
+        if verse.notes:
+            html = _with_marks(html, verse, colors["accent"])
+            if self._view.show_notes:
+                lines = "<br>".join(f"{escape(note.marker)}. {escape(note.text)}" for note in verse.notes)
+                html += f"<p style='margin:4px 0 0 0; font-size:{max(size - 4, 12)}px; color:{colors['text_secondary']}'>{lines}</p>"
         body_width = width - number_width - 2 * _PADDING
         parallel = index.data(PARALLEL_ROLE)
         if not parallel:
@@ -135,6 +157,7 @@ class VerseListWidget(QListWidget):
         super().__init__(parent)
         self.theme = "light"
         self.font_size = DEFAULT_FONT
+        self.show_notes = False
         self.setItemDelegate(_VerseDelegate(self))
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -144,6 +167,10 @@ class VerseListWidget(QListWidget):
 
     def set_font_size(self, size: int) -> None:
         self.font_size = min(max(size, MIN_FONT), MAX_FONT)
+        self.doItemsLayout()
+
+    def set_show_notes(self, show: bool) -> None:
+        self.show_notes = show
         self.doItemsLayout()
 
     def set_theme(self, theme: str) -> None:

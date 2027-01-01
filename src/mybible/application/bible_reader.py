@@ -13,6 +13,7 @@ class BibleReaderRepository(Protocol):
     def list_chapters(self, translation_id: str, book_id: str) -> Sequence[int]: ...
     def list_verses(self, translation_id: str, book_id: str, chapter: int) -> Sequence[BibleVerse]: ...
     def search_verses(self, translation_id: str, query: str, limit: int) -> Sequence[BibleVerse]: ...
+    def has_notes(self, translation_id: str) -> bool: ...
 
 
 class BibleReaderService:
@@ -32,6 +33,9 @@ class BibleReaderService:
 
     def verses(self, translation_id: str, book_id: str, chapter: int) -> Sequence[BibleVerse]:
         return self._repository.list_verses(translation_id, book_id, chapter)
+
+    def has_notes(self, translation_id: str) -> bool:
+        return self._repository.has_notes(translation_id)
 
     def search(self, translation_id: str, query: str, limit: int = 200) -> Sequence[BibleVerse]:
         query = query.strip()

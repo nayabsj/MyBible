@@ -57,9 +57,19 @@ class BibleReference:
 
 
 @dataclass(frozen=True, slots=True)
+class VerseNote:
+    """A footnote, kept apart from the verse so that reading, search and quoting skip it."""
+
+    position: int  # where its mark goes in the verse text
+    marker: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class BibleVerse:
     reference: BibleReference
     text: str
+    notes: tuple[VerseNote, ...] = ()
 
 
 def split_headings(text: str) -> list[tuple[str, str]]:

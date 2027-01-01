@@ -6,6 +6,7 @@ from mybible.errors import BibleImportValidationError
 from mybible.storage.bible_import import _BOOKS, BibleArchiveInstaller
 from mybible.storage.bible_repository import SQLiteBibleRepository
 from mybible.storage.database import SQLiteDatabase
+from mybible.storage.video_repository import VideoRepository
 
 
 def _archive(path, books):
@@ -25,3 +26,12 @@ def test_klb_installs_only_when_all_books_are_there(tmp_path) -> None:
     bible = SQLiteBibleRepository(database)
     assert [t.abbreviation for t in bible.list_translations()] == ["KLB"]
     assert bible.list_verses("KLB", "REV", 1)[0].text == "‘빛이 있으라’ 하셨다."
+
+
+def test_klb_ships_a_video_for_every_chapter(tmp_path) -> None:
+    database = SQLiteDatabase(tmp_path / "db.sqlite3")
+    database.migrate()
+    videos = VideoRepository(database)
+    videos.seed()
+    klb = [video for (edition, _, _), video in videos.all().items() if edition == "klb"]
+    assert len(klb) == 1189

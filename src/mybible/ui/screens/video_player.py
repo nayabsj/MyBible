@@ -11,10 +11,10 @@ from typing import Callable
 from PySide6.QtCore import QUrl
 from PySide6.QtQuickWidgets import QQuickWidget
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget,
+    QCheckBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget,
 )
 
-from mybible.domain.video import EDITIONS, ChapterVideo, read_link
+from mybible.domain.video import EDITIONS, ChapterVideo
 from mybible.storage.video_repository import VideoRepository
 from mybible.ui.screens.bible_reader import BibleReaderWidget, ghost_button
 from mybible.ui.screens.web_view import create_web_view
@@ -87,8 +87,6 @@ class VideoPlayer(QWidget):
         self.screen.hide()
 
         self.play_button = ghost_button("▶ 낭독", "이 장의 영상 재생 / 정지 (Ctrl+P)", self.toggle)
-        self.link_button = ghost_button("영상 연결…", "이 장에 YouTube 주소 연결", self.choose_link)
-        self.unlink_button = ghost_button("연결 해제", "이 장의 영상 연결 삭제", self.unlink)
         self.now_label = QLabel()
         self.now_label.setProperty("role", "secondary")
         self.continue_check = QCheckBox("다음 장 이어 재생")
@@ -98,8 +96,6 @@ class VideoPlayer(QWidget):
         layout.addWidget(self.play_button)
         layout.addWidget(self.now_label, 1)
         layout.addWidget(self.continue_check)
-        layout.addWidget(self.link_button)
-        layout.addWidget(self.unlink_button)
         reader.chapter_changed.connect(self._follow)
         self.refresh()
 
@@ -111,8 +107,6 @@ class VideoPlayer(QWidget):
     def refresh(self) -> None:
         video = self.current()
         self._offer_continue()
-        self.link_button.setEnabled(self._reader.chapter is not None and bool(self._reader.edition()))
-        self.unlink_button.setEnabled(video is not None)
         self.play_button.setText("■ 정지" if self.playing else "▶ 낭독")
         if self.playing:
             title = self._title(self.playing.book_id, self.playing.chapter)
@@ -245,7 +239,7 @@ class VideoPlayer(QWidget):
         video = video or self.current()
         if video is None:
             self.refresh()
-            self.now_label.setText("연결된 영상이 없습니다. ‘영상 연결…’에서 YouTube 주소를 등록하세요.")
+            self.now_label.setText("연결된 영상이 없습니다. ‘설정 → 낭독 영상 연결…’에서 YouTube 주소를 등록하세요.")
             return
         self._before_play()
         if self.view is None:
@@ -267,57 +261,6 @@ class VideoPlayer(QWidget):
         self.screen.hide()
         self.playing = None
         self.refresh()
-
-    def link(self, url: str, start: str = "") -> str | None:
-        """Link the open chapter to a video; return a message if the input is unusable."""
-        if self._reader.chapter is None:
-            return "연결할 장을 먼저 여세요."
-        if not self._reader.edition():
-            return "이 번역에는 낭독 영상을 연결할 수 없습니다."
-        link = read_link(url, start)
-        if isinstance(link, str):
-            return link
-        self._repository.save(
-            ChapterVideo(self._reader.book_id, self._reader.chapter, *link, edition=self._reader.edition())
-        )
-        self.refresh()
-        return None
-
-    def unlink(self) -> None:
-        if self._reader.chapter is not None:
-            self.stop()
-            self._repository.delete(self._reader.book_id, self._reader.chapter, self._reader.edition())
-            self.refresh()
-
-    def choose_link(self) -> None:
-        if self._reader.chapter is None or not self._reader.edition():
-            return
-        dialog = QDialog(self)
-        title = self._title(self._reader.book_id, self._reader.chapter)
-        dialog.setWindowTitle(f"영상 연결 · {title} ({EDITIONS[self._reader.edition()]})")
-        dialog.resize(520, 160)
-        url, start, error = QLineEdit(), QLineEdit(), QLabel()
-        url.setPlaceholderText("https://youtu.be/…")
-        start.setPlaceholderText("예: 1:30 (비우면 처음부터)")
-        error.setProperty("state", "danger")
-        error.setWordWrap(True)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-
-        def submit() -> None:
-            message = self.link(url.text(), start.text())
-            if message:
-                error.setText(message)
-            else:
-                dialog.accept()
-
-        buttons.accepted.connect(submit)
-        buttons.rejected.connect(dialog.reject)
-        form = QFormLayout(dialog)
-        form.addRow("영상 주소", url)
-        form.addRow("시작 시간", start)
-        form.addRow(error)
-        form.addRow(buttons)
-        dialog.exec()
 
     def _title(self, book_id: str, chapter: int) -> str:
         return f"{self._reader.book_name(book_id)} {chapter}장"

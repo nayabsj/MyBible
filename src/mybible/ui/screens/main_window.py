@@ -159,6 +159,8 @@ class MainWindow(QMainWindow):
             data_menu.addAction("KJV 본문 설치…", self.choose_kjv)
             data_menu.addAction("NIV (1984) 본문 설치…", self.choose_niv)
             data_menu.addAction("현대인의 성경(KLB) 본문 설치…", self.choose_klb)
+            data_menu.addAction("현대어성경 본문 설치…", self.choose_hdb)
+            data_menu.addAction("표준새번역 본문 설치…", self.choose_nksv)
         if self._backup is not None:
             data_menu.addAction("백업 만들기…", self.choose_backup)
             data_menu.addAction("백업에서 복원…", self.choose_restore)
@@ -342,6 +344,7 @@ class MainWindow(QMainWindow):
         combo = self.reader.translation_combo
         combo.setCurrentIndex(max(combo.findData(settings.value("reader/translation")), 0))
         self.reader.set_parallel_translation(settings.value("reader/parallel_translation"))
+        self.reader.notes_button.setChecked(settings.value("reader/notes") in (True, "true"))
         self.reader.parallel_button.setChecked(settings.value("reader/parallel") in (True, "true"))
         book_id, chapter = settings.value("book_id"), settings.value("chapter")
         if book_id and chapter:
@@ -363,6 +366,7 @@ class MainWindow(QMainWindow):
                 settings.setValue(key, widget.saveState())
         settings.setValue("reader/translation", self.reader.translation_combo.currentData())
         settings.setValue("reader/parallel", self.reader.parallel_button.isChecked())
+        settings.setValue("reader/notes", self.reader.notes_button.isChecked())
         settings.setValue("reader/parallel_translation", self.reader.parallel_combo.currentData())
         if self.reader.chapter is not None:
             settings.setValue("book_id", self.reader.book_id)
@@ -392,6 +396,12 @@ class MainWindow(QMainWindow):
     def choose_klb(self) -> None:
         self._choose_text("현대인의 성경", self.install_klb, "압축 파일 (*.zip)")
 
+    def choose_hdb(self) -> None:
+        self._choose_text("현대어성경", self.install_hdb)
+
+    def choose_nksv(self) -> None:
+        self._choose_text("표준새번역", self.install_nksv)
+
     def _choose_text(self, name: str, install, files: str = "텍스트 파일 (*.txt)") -> None:
         path, _ = QFileDialog.getOpenFileName(self, f"{name} 파일 선택", "", files)
         if path:
@@ -405,6 +415,12 @@ class MainWindow(QMainWindow):
 
     def install_klb(self, path: Path) -> bool:
         return self._install_text("현대인의 성경", self._bible_installer.install_klb, path)
+
+    def install_hdb(self, path: Path) -> bool:
+        return self._install_text("현대어성경", self._bible_installer.install_hdb, path)
+
+    def install_nksv(self, path: Path) -> bool:
+        return self._install_text("표준새번역", self._bible_installer.install_nksv, path)
 
     def _install_text(self, name: str, install, path: Path) -> bool:
         try:

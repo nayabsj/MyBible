@@ -27,9 +27,10 @@ def ghost_button(text: str, tooltip: str, on_click: Callable[[], object] | None 
         button.clicked.connect(lambda _=False: on_click())
     return button
 
-_ENGLISH_EDITIONS = {"KJV": "en", "NIV": "niv"}
-# Korean recordings read 개역개정, so other Korean translations have none.
-_WITHOUT_VIDEOS = {"KLB"}
+# Translations with recordings of their own; other Korean ones are read by the 개역개정 videos.
+_OWN_EDITIONS = {"KJV": "en", "NIV": "niv", "KLB": "klb"}
+# Korean translations that no recording reads.
+_WITHOUT_VIDEOS = {"HDB", "NKSV"}
 
 
 class BibleReaderWidget(QWidget):
@@ -60,6 +61,8 @@ class BibleReaderWidget(QWidget):
         self.parallel_combo = QComboBox()
         self.parallel_combo.setToolTip("대조할 번역")
         self.parallel_combo.setVisible(False)
+        self.notes_button = ghost_button("각주", "각주 설명을 절 아래에 보이기")
+        self.notes_button.setCheckable(True)
         self.testament_tabs = QTabBar()
         self.testament_tabs.addTab("구약")
         self.testament_tabs.addTab("신약")
@@ -85,6 +88,7 @@ class BibleReaderWidget(QWidget):
         self.translation_combo.currentIndexChanged.connect(lambda _: self._show_chapter(self.book_id, self.chapter))
         self.parallel_button.toggled.connect(lambda _: self._show_chapter(self.book_id, self.chapter))
         self.parallel_button.toggled.connect(lambda _: self._offer_parallel())
+        self.notes_button.toggled.connect(self.verse_list.set_show_notes)
         self.parallel_combo.currentIndexChanged.connect(lambda _: self._show_chapter(self.book_id, self.chapter))
         self.testament_tabs.currentChanged.connect(lambda _: self._fill_books())
         self.book_list.itemClicked.connect(lambda item: self._show_chapter(item.data(VERSE_ROLE), 1))
@@ -121,6 +125,7 @@ class BibleReaderWidget(QWidget):
         self.toolbar.addWidget(self.next_button)
         self.view_toolbar = QHBoxLayout()
         self.view_toolbar.addStretch()
+        self.view_toolbar.addWidget(self.notes_button)
         self.view_toolbar.addWidget(self.parallel_button)
         self.view_toolbar.addWidget(self.parallel_combo)
         self.view_toolbar.addWidget(ghost_button("가−", "본문 글자 작게", lambda: self.change_font_size(-1)))
@@ -208,13 +213,13 @@ class BibleReaderWidget(QWidget):
     def edition(self) -> str:
         """Which narration videos belong to the text on screen; empty if there are none.
 
-        An English recording reads one translation's text, so English ones are told apart by translation.
+        A recording reads one translation's text, so editions are told apart by translation.
         """
         translation_id = self.translation_combo.currentData()
         if translation_id in _WITHOUT_VIDEOS:
             return ""
-        if translation_id in _ENGLISH_EDITIONS:
-            return _ENGLISH_EDITIONS[translation_id]
+        if translation_id in _OWN_EDITIONS:
+            return _OWN_EDITIONS[translation_id]
         return "ko" if self.language_of(translation_id) == "ko" else ""
 
     def books(self) -> list[BibleBook]:
@@ -224,7 +229,7 @@ class BibleReaderWidget(QWidget):
         """Chapter numbers of a book, from that edition's text when it is installed."""
         translation_id = next(
             (t.translation_id for t in self._translations
-             if _ENGLISH_EDITIONS.get(t.translation_id, t.language_code) == edition),
+             if _OWN_EDITIONS.get(t.translation_id, t.language_code) == edition),
             self.translation_combo.currentData(),
         )
         return list(self._service.chapters(translation_id, book_id)) if translation_id else []
@@ -385,6 +390,7 @@ class BibleReaderWidget(QWidget):
 
     def _show_chapter(self, book_id: str | None, chapter: int | None) -> None:
         translation_id = self.translation_combo.currentData()
+        self.notes_button.setVisible(bool(translation_id) and self._service.has_notes(translation_id))
         chapters = list(self._service.chapters(translation_id, book_id)) if translation_id and book_id else []
         self.showing_results = False
         self.book_id = book_id

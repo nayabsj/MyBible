@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from mybible.domain.bible import BibleBook, BibleReference, BibleTranslation, BibleVerse
+from mybible.domain.bible import BibleBook, BibleReference, BibleTranslation, BibleVerse, VerseNote
 from mybible.storage.database import SQLiteDatabase
 
 
@@ -44,10 +44,26 @@ class SQLiteBibleRepository:
                 "WHERE translation_id = ? AND book_id = ? AND chapter = ? ORDER BY verse",
                 (translation_id, book_id, chapter),
             ).fetchall()
+            notes: dict[int, list[VerseNote]] = {}
+            for row in connection.execute(
+                "SELECT verse, position, marker, note FROM verse_notes "
+                "WHERE translation_id = ? AND book_id = ? AND chapter = ? ORDER BY verse, number",
+                (translation_id, book_id, chapter),
+            ):
+                notes.setdefault(row["verse"], []).append(VerseNote(row["position"], row["marker"], row["note"]))
         return [
-            BibleVerse(BibleReference(translation_id, book_id, chapter, row["verse"], row["verse_end"]), row["text"])
+            BibleVerse(
+                BibleReference(translation_id, book_id, chapter, row["verse"], row["verse_end"]), row["text"],
+                tuple(notes.get(row["verse"], ())),
+            )
             for row in rows
         ]
+
+    def has_notes(self, translation_id: str) -> bool:
+        with self._database.connection() as connection:
+            return connection.execute(
+                "SELECT 1 FROM verse_notes WHERE translation_id = ? LIMIT 1", (translation_id,)
+            ).fetchone() is not None
 
     def search_verses(self, translation_id: str, query: str, limit: int) -> Sequence[BibleVerse]:
         with self._database.connection() as connection:

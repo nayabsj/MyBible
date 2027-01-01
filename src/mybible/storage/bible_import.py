@@ -18,6 +18,8 @@ from pathlib import Path
 from mybible.domain.bible import BibleTranslation
 from mybible.errors import BibleImportValidationError
 from mybible.storage.database import SQLiteDatabase
+from mybible.storage.footnotes import separate_notes
+from mybible.storage.versification import VERSES_PER_CHAPTER
 
 _LINE = re.compile(r"^(?P<abbr>[가-힣]+)(?P<chapter>\d+):(?P<verse>\d+)(?:-(?P<end>\d+))?\s+(?P<text>.+)$")
 _CONTINUATION = re.compile(r"^(?P<abbr>[가-힣]+)(?P<chapter>\d+):(?!\d)\s*(?P<text>.+)$")
@@ -27,6 +29,8 @@ _DISPLACED_WORD = re.compile(r"^(?P<word>[^<\s]+)\s+(?P<heading><[^<>]+>)\s*(?P<
 # "01창 1:1 text": the two digits are the book's place in the canon.
 _KLB_LINE = re.compile(r"^(?P<order>\d{2})[가-힣]+ (?P<chapter>\d+):(?P<verse>\d+)\s+(?P<text>.+)$")
 _KLB_BOOK_HEADER = re.compile(r"^\d{2}$")
+# "[heading] text"; the source has no verse references at all.
+_BRACKET_HEADING = re.compile(r"\[([^\[\]<>]*)\]")
 _FILENAME = re.compile(r"^(?P<testament>[12])-(?P<order>\d{2}).+\.txt$")
 _BOOKS = (
     ("GEN", "창세기"), ("EXO", "출애굽기"), ("LEV", "레위기"), ("NUM", "민수기"), ("DEU", "신명기"),
@@ -68,6 +72,14 @@ NIV = BibleTranslation(
 )
 KLB = BibleTranslation(
     "KLB", "현대인의 성경", "ko", "KLB", "user-installed", "현대인의 성경 © 생명의말씀사; user-provided file",
+)
+
+HDB = BibleTranslation(
+    "HDB", "현대어성경", "ko", "현대어", "user-installed", "현대어성경; user-provided file",
+)
+
+NKSV = BibleTranslation(
+    "NKSV", "표준새번역", "ko", "새번역", "user-installed", "표준새번역 © 대한성서공회; user-provided file",
 )
 
 
@@ -181,6 +193,47 @@ class BibleArchiveInstaller:
         self._store(KLB, rows, report)
         return report
 
+    def install_hdb(self, path: Path) -> BibleImportReport:
+        """Install a personally supplied 현대어성경: CP949, one verse per line, in canonical order."""
+        keys, lines, digest = self._numbered_lines(path, HDB)
+        rows = [(*key, None, _tidy(line)) for key, line in zip(keys, lines)]
+        report = BibleImportReport(digest, 1, len(rows), ())
+        self._database.migrate()
+        self._store(HDB, rows, report)
+        return report
+
+    def install_nksv(self, path: Path) -> BibleImportReport:
+        """Install a personally supplied 표준새번역 of the same layout, setting its footnotes aside."""
+        keys, lines, digest = self._numbered_lines(path, NKSV)
+        # Braces mark passages that old manuscripts lack; two of them are mistyped in the file.
+        repairs = {("MRK", 12, 36): ("}", ")"), ("JHN", 5, 4): ("그것은", "{그것은")}
+        lines = [line.replace(*repairs[key]) if key in repairs else line for key, line in zip(keys, lines)]
+        rows, notes = [], []
+        for key, (text, found) in zip(keys, separate_notes([_tidy(line) for line in lines])):
+            rows.append((*key, None, text))
+            notes += [(*key, number, note.position, note.marker, note.text) for number, note in enumerate(found)]
+        report = BibleImportReport(digest, 1, len(rows), ())
+        self._database.migrate()
+        self._store(NKSV, rows, report, notes)
+        return report
+
+    def _numbered_lines(self, path: Path, translation: BibleTranslation):
+        """Verse keys and lines of a file that has no references, refusing any other line count."""
+        content = Path(path).read_bytes()
+        lines = content.decode("cp949").splitlines()
+        keys = [
+            (book_id, chapter, verse)
+            for book_id, _ in _BOOKS
+            for chapter, count in enumerate(VERSES_PER_CHAPTER[book_id], start=1)
+            for verse in range(1, count + 1)
+        ]
+        # Lines are numbered by position alone, so one line too many or too few would shift the text.
+        if len(lines) != len(keys):
+            raise BibleImportValidationError(
+                f"{translation.name} 전권 파일은 {len(keys):,}줄이어야 하는데 {len(lines):,}줄입니다. 아무것도 설치하지 않았습니다."
+            )
+        return keys, lines, hashlib.sha256(content).hexdigest()
+
     def _install_lines(self, path: Path, translation: BibleTranslation) -> BibleImportReport:
         content = Path(path).read_bytes()
         rows: list[tuple[str, int, int, int | None, str]] = []
@@ -205,10 +258,11 @@ class BibleArchiveInstaller:
         self._store(translation, rows, report)
         return report
 
-    def _store(self, translation: BibleTranslation, rows, report: BibleImportReport) -> None:
+    def _store(self, translation: BibleTranslation, rows, report: BibleImportReport, notes=()) -> None:
         with self._database.connection() as connection:
             self._upsert_books(connection)
             connection.execute("DELETE FROM bible_verses WHERE translation_id = ?", (translation.translation_id,))
+            connection.execute("DELETE FROM verse_notes WHERE translation_id = ?", (translation.translation_id,))
             connection.execute(
                 """INSERT INTO bible_translations (translation_id, name, language_code, abbreviation, license_status, source_info, source_hash, is_complete)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -222,6 +276,10 @@ class BibleArchiveInstaller:
                 "INSERT INTO bible_verses (translation_id, book_id, chapter, verse, verse_end, text) VALUES (?, ?, ?, ?, ?, ?)",
                 [(translation.translation_id, *row) for row in rows],
             )
+            connection.executemany(
+                "INSERT INTO verse_notes (translation_id, book_id, chapter, verse, number, position, marker, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [(translation.translation_id, *note) for note in notes],
+            )
 
     @staticmethod
     def _upsert_books(connection: sqlite3.Connection) -> None:
@@ -230,3 +288,11 @@ class BibleArchiveInstaller:
             ON CONFLICT(book_id) DO UPDATE SET canonical_order=excluded.canonical_order, name_ko=excluded.name_ko, testament=excluded.testament""",
             [(book_id, index, name, "old" if index <= 39 else "new") for index, (book_id, name) in enumerate(_BOOKS, start=1)],
         )
+
+
+def _tidy(line: str) -> str:
+    text = line.strip()
+    if len(text) > 1 and text.startswith('"') and text.endswith('"') and '""' in text:  # quoted as in a CSV field
+        text = text[1:-1].replace('""', '"').strip()
+    text = _BRACKET_HEADING.sub(r"<\1>", text).replace("`", "‘").replace("'", "’")
+    return text.replace("{", "[").replace("}", "]") or "(앞 절에 포함됨)"

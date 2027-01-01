@@ -1,6 +1,6 @@
 # 새 성경 번역본을 추가할 때 할 일
 
-2026-12-31 코드 기준. 지금 앱이 아는 번역본은 **개역개정**(`kor-krv-user`, `ko`), **KJV**(`KJV`, `en`), **NIV 1984**(`NIV`, `en`), **현대인의 성경**(`KLB`, `ko`)이다. KLB는 낭독 영상이 없어 `bible_reader.py`의 `_WITHOUT_VIDEOS`에 넣었다 — 다른 한국어 번역도 여기에 추가해야 개역개정 영상이 재생되지 않는다.
+2026-12-31 코드 기준. 지금 앱이 아는 번역본은 **개역개정**(`kor-krv-user`, `ko`), **KJV**(`KJV`, `en`), **NIV 1984**(`NIV`, `en`), **현대인의 성경**(`KLB`, `ko`), **현대어성경**(`HDB`, `ko`), **표준새번역**(`NKSV`, `ko`)이다. 표준새번역의 각주는 본문에서 떼어 `verse_notes`에 저장한다. 현대어성경은 낭독 영상이 없어 `_WITHOUT_VIDEOS`에 넣었다. KLB는 전용 낭독 영상(`klb`)이 연결돼 있다. 전용 영상이 없는 다른 한국어 번역에서는 지금 개역개정 영상이 재생된다.
 
 NIV는 전용 낭독 영상(`niv`)까지 연결돼 있다. NIV를 넣으면서 다음 두 가지는 해결됐다: 다른 영어 번역은 KJV 영상을 재생하지 않고, 번역본이 셋 이상이면 대조 상대를 고를 수 있다.
 
@@ -35,6 +35,8 @@ NIV는 전용 낭독 영상(`niv`)까지 연결돼 있다. NIV를 넣으면서 �
 |---|---|
 | 개역개정 ZIP | 권별 `.txt`, 파일 이름 `1-01….txt`(구약)·`2-01….txt`(신약), CP949, 줄마다 `창1:1 본문` |
 | 현대인의 성경 ZIP | `korKLB*.txt`, CP949, 줄마다 `01창 1:1 본문` (설정 → 데이터 → 현대인의 성경(KLB) 본문 설치…) |
+| 현대어성경 TXT | CP949, 절 번호 없이 한 줄에 한 절, 31,102줄 (설정 → 데이터 → 현대어성경 본문 설치…) |
+| 표준새번역 TXT | 현대어성경과 같은 배치, 절 끝에 `(a. …)` 각주 (설정 → 데이터 → 표준새번역 본문 설치…) |
 | KJV·NIV 텍스트 | 파일 하나, UTF-8, 줄마다 `Genesis 1:1<탭>본문`. NIV PDF(1984, GODoor 판형)는 `tools/niv_pdf_to_text.py`로 이 형식을 만든다 |
 
 둘 다 아니면 가져오기 코드를 새로 만들어야 한다. 파일을 구하면 **창세기와 시편 일부를 샘플로** 먼저 확인하는 것이 좋다.
@@ -54,13 +56,13 @@ NIV는 전용 낭독 영상(`niv`)까지 연결돼 있다. NIV를 넣으면서 �
 |---|---|---|
 | 1 | 새 형식의 가져오기 함수 작성. 고유한 ID·이름·언어 코드 지정. 66권이 다 없으면 설치를 거부 | `storage/bible_import.py` |
 | 2 | 설치 메뉴 추가. 기존 개역개정 설치 창은 번역본 이름이 고정돼 있음 | `ui/screens/main_window.py`, `ui/screens/bible_install.py` |
-| 3 | 전용 영상이 있는 번역본이면 `edition()`에 번역본 ID를 추가. 지금은 `KJV`와 한국어만 영상이 있다 | `ui/screens/bible_reader.py`의 `edition()` / `domain/video.py`의 `EDITIONS` |
+| 3 | 전용 영상이 있는 번역본이면 `_OWN_EDITIONS`에 번역본 ID를 추가. 지금은 개역개정(한국어 기본)·`KLB`·`KJV`·`NIV`에 영상이 있다 | `ui/screens/bible_reader.py`의 `_OWN_EDITIONS` / `domain/video.py`의 `EDITIONS` |
 
 ### 전용 낭독 영상을 연결할 때 추가로
 
 | # | 작업 | 위치 |
 |---|---|---|
-| 5 | `EDITIONS`에 영상 구분을 추가하고, 영어 번역이면 `_ENGLISH_EDITIONS`에 번역본 ID를 연결 (DB는 어떤 구분값도 저장할 수 있음) | `domain/video.py`, `ui/screens/bible_reader.py` |
+| 5 | `EDITIONS`에 영상 구분을 추가하고, `_OWN_EDITIONS`에 번역본 ID를 연결 (DB는 어떤 구분값도 저장할 수 있음) | `domain/video.py`, `ui/screens/bible_reader.py` |
 | 6 | 영상 관리 창의 트리와 선택상자는 `EDITIONS`를 따라 자동으로 늘어남. 고칠 것 없음 | `ui/screens/video_manager.py` |
 | 7 | 영상 연결 입력 후 "기본 데이터로 내보내기…"로 `default_videos.csv`에 저장 | `storage/default_videos.csv` |
 

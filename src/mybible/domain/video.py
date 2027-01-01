@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
 # Narration videos are recorded per text, so each of these has its own.
-EDITIONS = {"ko": "개역개정", "en": "KJV", "niv": "NIV"}
+EDITIONS = {"ko": "개역개정", "klb": "현대인의 성경", "en": "KJV", "niv": "NIV"}
 _VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _UNITS = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$")
 

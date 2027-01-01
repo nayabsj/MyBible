@@ -60,6 +60,13 @@ def _window(qtbot, tmp_path: Path, settings: QSettings | None = None) -> MainWin
     return window
 
 
+def _link(window, video_id: str, start: int = 0) -> None:
+    """Link the open chapter, as the video manager does."""
+    reader = window.reader
+    window._videos.save(ChapterVideo(reader.book_id, reader.chapter, video_id, start, reader.edition()))
+    window.video.refresh()
+
+
 def test_linked_chapter_plays_until_the_next_chapter_and_stops_when_hidden(qtbot, tmp_path: Path) -> None:
     window = _window(qtbot, tmp_path)
     video = window.video
@@ -67,9 +74,9 @@ def test_linked_chapter_plays_until_the_next_chapter_and_stops_when_hidden(qtbot
     video.play()
     assert video.view is None
 
-    assert video.link("https://youtu.be/abcdefghijk") is None
+    _link(window, "abcdefghijk")
     window.reader.go_to("GEN", 2)
-    assert video.link("https://youtu.be/abcdefghijk", "5:00") is None
+    _link(window, "abcdefghijk", 300)
     window.reader.go_to("GEN", 1)
     window.toggle_narration()
     assert "embed/abcdefghijk?autoplay=1&rel=0&start=0&enablejsapi=1" in video.view.html
@@ -92,9 +99,9 @@ def test_narration_choice_is_remembered_and_data_sits_under_settings(qtbot, tmp_
 def test_playback_follows_the_chapter_only_while_playing(qtbot, tmp_path: Path) -> None:
     window = _window(qtbot, tmp_path)
     video = window.video
-    video.link("https://youtu.be/abcdefghijk")
+    _link(window, "abcdefghijk")
     window.reader.go_to("GEN", 2)
-    video.link("https://youtu.be/lmnopqrstuv")
+    _link(window, "lmnopqrstuv")
     assert video.playing is None and video.view is None
 
     window.reader.go_to("GEN", 1)
@@ -102,7 +109,8 @@ def test_playback_follows_the_chapter_only_while_playing(qtbot, tmp_path: Path) 
     window.reader.step_chapter(1)
     assert "embed/lmnopqrstuv" in video.view.html
 
-    video.unlink()  # stops playback and removes the link of chapter 2
+    video.stop()
+    window._videos.delete("GEN", 2)
     window.reader.go_to("GEN", 1)
     video.play()
     window.reader.go_to("GEN", 2)
@@ -112,11 +120,11 @@ def test_playback_follows_the_chapter_only_while_playing(qtbot, tmp_path: Path) 
 def test_continuing_is_offered_only_when_a_video_follows(qtbot, tmp_path: Path) -> None:
     window = _window(qtbot, tmp_path)
     video = window.video
-    video.link("https://youtu.be/abcdefghijk")
+    _link(window, "abcdefghijk")
     assert not video.continue_check.isEnabled() and video.continue_check.isChecked()
 
     window.reader.go_to("GEN", 2)
-    video.link("https://youtu.be/lmnopqrstuv")
+    _link(window, "lmnopqrstuv")
     assert not video.continue_check.isEnabled()  # the last chapter
     window.reader.go_to("GEN", 1)
     assert video.continue_check.isEnabled()
@@ -127,7 +135,7 @@ def test_a_book_recording_is_not_repeated_for_every_chapter(qtbot, tmp_path: Pat
     video = window.video
     for chapter in (1, 2):
         window.reader.go_to("GEN", chapter)
-        video.link("https://youtu.be/abcdefghijk")
+        _link(window, "abcdefghijk")
     window.reader.go_to("GEN", 1)
     video.play()
     page = video.view.html
@@ -147,7 +155,7 @@ def test_each_edition_has_its_own_videos_edited_from_one_dialog(qtbot, tmp_path:
     bible.upsert_verse(BibleVerse(BibleReference("KJV", "GEN", 1, 1), "text"))
     window.reader.reload()
     video = window.video
-    video.link("https://youtu.be/abcdefghijk")
+    _link(window, "abcdefghijk")
 
     dialog = VideoManagerDialog(window.reader, window._videos)
     qtbot.addWidget(dialog)
@@ -180,9 +188,9 @@ def test_each_edition_has_its_own_videos_edited_from_one_dialog(qtbot, tmp_path:
 def test_one_recording_moves_between_chapters_without_reloading(qtbot, tmp_path: Path) -> None:
     window = _window(qtbot, tmp_path)
     video = window.video
-    video.link("https://youtu.be/abcdefghijk")
+    _link(window, "abcdefghijk")
     window.reader.go_to("GEN", 2)
-    video.link("https://youtu.be/abcdefghijk", "5:00")
+    _link(window, "abcdefghijk", 300)
     window.reader.go_to("GEN", 1)
     video.play()
     page = video.view.html
@@ -259,9 +267,9 @@ def test_links_made_before_editions_move_to_the_korean_one(tmp_path: Path, monke
 def test_finished_video_turns_to_the_next_chapter(qtbot, tmp_path: Path) -> None:
     window = _window(qtbot, tmp_path)
     video = window.video
-    video.link("https://youtu.be/abcdefghijk")
+    _link(window, "abcdefghijk")
     window.reader.go_to("GEN", 2)
-    video.link("https://youtu.be/lmnopqrstuv")
+    _link(window, "lmnopqrstuv")
     window.reader.go_to("GEN", 1)
     video.play()
 
@@ -284,7 +292,7 @@ def test_finished_video_turns_to_the_next_chapter(qtbot, tmp_path: Path) -> None
 def test_a_video_that_cannot_be_played_says_so(qtbot, tmp_path: Path) -> None:
     window = _window(qtbot, tmp_path)
     video = window.video
-    assert video.link("https://youtu.be/abcdefghijk") is None
+    _link(window, "abcdefghijk")
     video.play()
     assert "onError" in video.view.html
     video.view.titleChanged.emit("error:0:150")  # an earlier page's report
