@@ -86,3 +86,18 @@ def separate_notes(lines: list[str]) -> list[tuple[str, tuple[VerseNote, ...]]]:
         notes += [VerseNote(len(text), letter, note) for letter, note in unused[index]]
         verses.append((text, tuple(VerseNote(min(n.position, len(text)), n.marker, n.text) for n in notes)))
     return verses
+
+
+def separate_starred(line: str) -> tuple[str, tuple[VerseNote, ...]]:
+    """Split a 바른성경 verse, ``… *단어 … / *설명``, into clean text and its notes."""
+    body, *explained = line.split(" / ")
+    explained = [part.strip().removeprefix("*").strip() for part in explained]
+    first, *rest = body.strip().split("*")
+    text, places = first, []
+    for piece in rest:
+        places.append(len(text))
+        text += piece
+    text = text.rstrip()
+    # A note whose mark is missing, as on "(없음)", hangs at the end of the verse.
+    places += [len(text)] * (len(explained) - len(places))
+    return text, tuple(VerseNote(min(place, len(text)), "*", note) for place, note in zip(places, explained))

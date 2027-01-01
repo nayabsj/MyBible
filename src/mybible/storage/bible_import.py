@@ -18,7 +18,7 @@ from pathlib import Path
 from mybible.domain.bible import BibleTranslation
 from mybible.errors import BibleImportValidationError
 from mybible.storage.database import SQLiteDatabase
-from mybible.storage.footnotes import separate_notes
+from mybible.storage.footnotes import separate_notes, separate_starred
 from mybible.storage.versification import VERSES_PER_CHAPTER
 
 _LINE = re.compile(r"^(?P<abbr>[가-힣]+)(?P<chapter>\d+):(?P<verse>\d+)(?:-(?P<end>\d+))?\s+(?P<text>.+)$")
@@ -81,6 +81,9 @@ HDB = BibleTranslation(
 NKSV = BibleTranslation(
     "NKSV", "표준새번역", "ko", "새번역", "user-installed", "표준새번역 © 대한성서공회; user-provided file",
 )
+
+EASY = BibleTranslation("EASY", "쉬운성경", "ko", "쉬운", "user-installed", "쉬운성경; user-provided file")
+BARUN = BibleTranslation("BARUN", "바른성경", "ko", "바른", "user-installed", "바른성경; user-provided file")
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +220,35 @@ class BibleArchiveInstaller:
         self._store(NKSV, rows, report, notes)
         return report
 
+    def install_easy(self, path: Path) -> BibleImportReport:
+        """Install a personally supplied 쉬운성경 of the same layout."""
+        keys, lines, digest = self._numbered_lines(path, EASY)
+        text = dict(zip(keys, lines))
+        # Slips in the file: a heading left without brackets after (없음), and a stray letter.
+        stray = text["MAT", 17, 21].removeprefix("(없음)").strip()
+        if stray:
+            text["MAT", 17, 21] = "(없음)"
+            text["MAT", 17, 22] = f"[{stray}] {text['MAT', 17, 22]}"
+        text["ACT", 4, 8] = text["ACT", 4, 8].removeprefix("s")
+        rows = [(*key, None, _tidy(text[key])) for key in keys]
+        report = BibleImportReport(digest, 1, len(rows), ())
+        self._database.migrate()
+        self._store(EASY, rows, report)
+        return report
+
+    def install_barun(self, path: Path) -> BibleImportReport:
+        """Install a personally supplied 바른성경 of the same layout, setting its footnotes aside."""
+        keys, lines, digest = self._numbered_lines(path, BARUN)
+        rows, notes = [], []
+        for key, line in zip(keys, lines):
+            text, found = separate_starred(_barun_line(key, line))
+            rows.append((*key, None, text))
+            notes += [(*key, number, note.position, note.marker, note.text) for number, note in enumerate(found)]
+        report = BibleImportReport(digest, 1, len(rows), ())
+        self._database.migrate()
+        self._store(BARUN, rows, report, notes)
+        return report
+
     def _numbered_lines(self, path: Path, translation: BibleTranslation):
         """Verse keys and lines of a file that has no references, refusing any other line count."""
         content = Path(path).read_bytes()
@@ -296,3 +328,14 @@ def _tidy(line: str) -> str:
         text = text[1:-1].replace('""', '"').strip()
     text = _BRACKET_HEADING.sub(r"<\1>", text).replace("`", "‘").replace("'", "’")
     return text.replace("{", "[").replace("}", "]") or "(앞 절에 포함됨)"
+
+
+def _barun_line(key: tuple[str, int, int], line: str) -> str:
+    """Brackets here mark doubtful passages and stay; only the Psalter's titles become headings."""
+    text = line.strip().replace("〔", "[").replace("〕", "]")
+    if key[0] == "PSA" and key[2] == 1:
+        if key[1] == 89 and not text.startswith("["):
+            text = "[" + text
+        text = re.sub(r"^\{([^{}]*)\}\s*", r"<\1> ", text)
+        text = re.sub(r"^((?:<[^<>]*> )?)\[([^\[\]]*)\]", r"\1<\2>", text)
+    return text or "(앞 절에 포함됨)"

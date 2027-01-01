@@ -30,7 +30,7 @@ def ghost_button(text: str, tooltip: str, on_click: Callable[[], object] | None 
 # Translations with recordings of their own; other Korean ones are read by the 개역개정 videos.
 _OWN_EDITIONS = {"KJV": "en", "NIV": "niv", "KLB": "klb"}
 # Korean translations that no recording reads.
-_WITHOUT_VIDEOS = {"HDB", "NKSV"}
+_WITHOUT_VIDEOS = {"HDB", "NKSV", "EASY", "BARUN"}
 
 
 class BibleReaderWidget(QWidget):

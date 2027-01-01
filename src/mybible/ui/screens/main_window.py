@@ -161,6 +161,8 @@ class MainWindow(QMainWindow):
             data_menu.addAction("현대인의 성경(KLB) 본문 설치…", self.choose_klb)
             data_menu.addAction("현대어성경 본문 설치…", self.choose_hdb)
             data_menu.addAction("표준새번역 본문 설치…", self.choose_nksv)
+            data_menu.addAction("쉬운성경 본문 설치…", self.choose_easy)
+            data_menu.addAction("바른성경 본문 설치…", self.choose_barun)
         if self._backup is not None:
             data_menu.addAction("백업 만들기…", self.choose_backup)
             data_menu.addAction("백업에서 복원…", self.choose_restore)
@@ -402,6 +404,12 @@ class MainWindow(QMainWindow):
     def choose_nksv(self) -> None:
         self._choose_text("표준새번역", self.install_nksv)
 
+    def choose_easy(self) -> None:
+        self._choose_text("쉬운성경", self.install_easy)
+
+    def choose_barun(self) -> None:
+        self._choose_text("바른성경", self.install_barun)
+
     def _choose_text(self, name: str, install, files: str = "텍스트 파일 (*.txt)") -> None:
         path, _ = QFileDialog.getOpenFileName(self, f"{name} 파일 선택", "", files)
         if path:
@@ -421,6 +429,12 @@ class MainWindow(QMainWindow):
 
     def install_nksv(self, path: Path) -> bool:
         return self._install_text("표준새번역", self._bible_installer.install_nksv, path)
+
+    def install_easy(self, path: Path) -> bool:
+        return self._install_text("쉬운성경", self._bible_installer.install_easy, path)
+
+    def install_barun(self, path: Path) -> bool:
+        return self._install_text("바른성경", self._bible_installer.install_barun, path)
 
     def _install_text(self, name: str, install, path: Path) -> bool:
         try:
