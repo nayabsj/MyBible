@@ -93,7 +93,7 @@ def test_narration_choice_is_remembered_and_data_sits_under_settings(qtbot, tmp_
     assert first.close()
 
     assert _window(qtbot, tmp_path, settings).narration == "windows"
-    assert [action.text() for action in first.menuBar().actions()] == ["설정"]
+    assert first.menuBar().actions()[-1].text() == "설정"
 
 
 def test_playback_follows_the_chapter_only_while_playing(qtbot, tmp_path: Path) -> None:

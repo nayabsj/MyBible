@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from mybible.domain.bible import BibleTranslation
 
@@ -26,6 +26,13 @@ BOTTOM = (
 )
 _CHECKABLE = {"dashboard", "library", "bible", "documents", "bookmarks", "psalms", "units", "help", "plan"}
 WIDE, NARROW = 220, 52
+# The translation buttons in the order and under the names the family uses.
+TRANSLATIONS = (
+    ("kor-krv-user", "개역개정"), ("KLB", "현대인의 성경"), ("BARUN", "바른성경"), ("EASY", "쉬운성경"),
+    ("NKSV", "표준새번역"), ("HDB", "현대어성경"), ("KJV", "KJV"), ("NIV", "NIV (1984)"),
+)
+_ORDER = {key: place for place, (key, _) in enumerate(TRANSLATIONS)}
+_NAMES = dict(TRANSLATIONS)
 
 
 class Sidebar(QFrame):
@@ -45,12 +52,8 @@ class Sidebar(QFrame):
         inner.setSpacing(1)
         for key, icon, label in TOP:
             inner.addWidget(self._button(key, icon, label))
-        self.group_labels: list[tuple[QLabel, str]] = []
-        for name, items in GROUPS:
-            heading = QLabel(name)
-            heading.setProperty("role", "group")
-            self.group_labels.append((heading, name))
-            inner.addWidget(heading)
+        for _, items in GROUPS:
+            inner.addSpacing(14)  # groups are told apart by the gap alone
             for key, icon, label in items:
                 inner.addWidget(self._button(key, icon, label))
         line = QFrame()
@@ -103,7 +106,8 @@ class Sidebar(QFrame):
             widget = self._translations.takeAt(0).widget()
             self._labels.pop(widget, None)
             widget.deleteLater()
-        for translation in translations:
+        # One that is not listed goes after the others, under its own short name.
+        for translation in sorted(translations, key=lambda t: _ORDER.get(t.translation_id, len(_ORDER))):
             button = QPushButton()
             button.setToolTip(translation.name)
             button.setAccessibleName(translation.name)
@@ -111,7 +115,7 @@ class Sidebar(QFrame):
             button.setChecked(translation.translation_id == current)
             button.setProperty("translation", translation.translation_id)
             button.clicked.connect(lambda _=False, key=translation.translation_id: self.translation_chosen.emit(key))
-            self._labels[button] = ("▪", translation.abbreviation)
+            self._labels[button] = ("▪", _NAMES.get(translation.translation_id, translation.abbreviation))
             self._show_text(button)
             self._translations.addWidget(button)
             # Only once it has a parent: shown without one, it opens a window of its own.
@@ -133,8 +137,6 @@ class Sidebar(QFrame):
         self.toggle_button.setText("»" if collapsed else "«")
         self.toggle_button.setToolTip(label)
         self.toggle_button.setAccessibleName(label)
-        for heading, name in self.group_labels:
-            heading.setText("" if collapsed else name)  # the gap between groups stays
         for button in self._labels:
             self._show_text(button)
         for index in range(self._translations.count()):

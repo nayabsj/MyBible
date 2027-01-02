@@ -50,6 +50,15 @@ _NARROW_WINDOW = 1200  # below this the left menu shows icons only
 _SIDE_WIDTH = 400  # the side panel until the user drags it; the text gets the rest
 
 
+# The top menu: title, then (key of the left menu, label).
+_TOP_MENUS = (
+    ("읽기", (("bible", "성경"), ("bookmarks", "즐겨찾기"), ("plan", "성경통독표"))),
+    ("기록", (("memo", "노트"), ("documents", "문서"), ("library", "서재"))),
+    ("연구", (("psalms", "시편 탐색기"), ("units", "단위 변환기"))),
+    ("미디어·관리", (("hymns", "찬송"), ("video", "낭독 영상"))),
+)
+
+
 class MainWindow(QMainWindow):
     def __init__(
         self,
@@ -256,16 +265,30 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+-"), self, lambda: self.reader.change_font_size(-1))
         self.escape_shortcut = QShortcut(QKeySequence("Esc"), self.side_column, self.close_current_side)
         self.escape_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        if self.qt_panel is not None:
-            menu = self.menuBar().addMenu("노트")
-            menu.addAction("옆에서 간단히 쓰기", self.write_quick_qt)
-            menu.addAction("넓게 편집", self.open_full_editor)
-            new_action = menu.addAction("새 노트", self.new_qt)
-            new_action.setShortcut(QKeySequence("Ctrl+N"))
-            menu.addAction("Markdown 가져오기…", self.qt_panel.choose_import)
+        self._build_place_menus()
         self._build_settings_menu()
         self.set_narration("youtube" if self.video is not None else "windows")
         self._restore_settings()
+
+    def _build_place_menus(self) -> None:
+        """The same places as the left menu, grouped along the top."""
+        available = set(self.pages)
+        if self.qt_panel is not None:
+            available.add("memo")
+        if self.hymn_page is not None:
+            available.add("hymns")
+        if self.video is not None:
+            available.add("video")
+        self.place_menus: dict[str, QMenu] = {}
+        for title, places in _TOP_MENUS:
+            menu = self.menuBar().addMenu(title)
+            self.place_menus[title] = menu
+            for key, label in places:
+                if key in available:
+                    menu.addAction(label, lambda key=key: self.choose_menu(key))
+            menu.menuAction().setVisible(not menu.isEmpty())
+        if self.qt_panel is not None:  # the note panel has the buttons; this is the key for them
+            self.new_note_shortcut = QShortcut(QKeySequence("Ctrl+N"), self, self.new_qt)
 
     def _build_settings_menu(self) -> None:
         settings_menu = self.menuBar().addMenu("설정")
@@ -281,6 +304,15 @@ class MainWindow(QMainWindow):
             self.narration_actions[source] = action
         if self.video is not None:
             settings_menu.addAction("낭독 영상 연결…", self.open_video_manager)
+        themes = settings_menu.addMenu("테마")
+        theme_group = QActionGroup(self)
+        self.theme_actions = {}
+        for theme, label in (("light", "밝게"), ("dark", "어둡게")):
+            action = themes.addAction(label, lambda theme=theme: self.set_theme(theme))
+            action.setCheckable(True)
+            theme_group.addAction(action)
+            self.theme_actions[theme] = action
+        self.theme_actions["light"].setChecked(True)  # until the saved choice is restored
         if self._backup is not None or self._content is not None:
             self._build_data_menu(settings_menu)
         settings_menu.addAction("About", self.show_about)
@@ -765,6 +797,7 @@ class MainWindow(QMainWindow):
 
     def set_theme(self, theme: str) -> None:
         self.theme = theme
+        self.theme_actions["dark" if theme == "dark" else "light"].setChecked(True)
         apply_theme(QApplication.instance(), theme)
         self.reader.verse_list.set_theme(theme)
         if self.workspace.second is not None:

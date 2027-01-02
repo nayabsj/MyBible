@@ -67,7 +67,6 @@ def stylesheet(theme: str = "light") -> str:
     QFrame[sidebar='true'] QFrame[frameShape='4'] {{ background: {colors['border']}; border: 0; }}
     QFrame[sidebar='true'] QPushButton:hover {{ background: {colors['primary_subtle']}; }}
     QFrame[sidebar='true'] QPushButton:checked {{ background: {colors['primary_subtle']}; color: {colors['primary']}; font-weight: 600; }}
-    QFrame[sidebar='true'] QLabel[role='group'] {{ color: {colors['text_secondary']}; font-size: 12px; font-weight: 600; padding: 16px 10px 2px 10px; }}
     QToolTip {{ background: {colors['surface']}; color: {colors['text_primary']}; border: 1px solid {colors['border']}; }}
     QTableWidget {{ background: {colors['surface']}; border: 0; }}
     QHeaderView::section {{ background: {colors['surface']}; color: {colors['text_secondary']}; border: 0; border-bottom: 1px solid {colors['border']}; padding: 6px; font-weight: 600; }}

@@ -115,9 +115,19 @@ def test_escape_leaves_the_wide_editor_then_closes_the_side_tab(qtbot, tmp_path:
 
 def test_menu_is_grouped_in_the_order_of_use(qtbot, tmp_path: Path) -> None:
     window = _window(qtbot, tmp_path)
-    assert [name for _, name in window.sidebar.group_labels] == ["읽기", "기록", "연구", "미디어 · 관리"]
+    from PySide6.QtWidgets import QLabel
+
+    assert not window.sidebar.findChildren(QLabel)  # groups have no headings
+    assert list(window.place_menus) == ["읽기", "기록", "연구", "미디어·관리"]
+    titles = [action.text() for action in window.menuBar().actions()]
+    assert titles == ["읽기", "기록", "연구", "미디어·관리", "설정"]
+    record = [action.text() for action in window.place_menus["기록"].actions() if action.text()]
+    assert record == ["노트", "문서", "서재"] and window.new_note_shortcut.key().toString() == "Ctrl+N"
     window.sidebar.set_collapsed(True)
-    assert all(label.text() == "" for label, _ in window.sidebar.group_labels)
+    window.theme_actions["dark"].trigger()
+    assert window.theme == "dark"
+    window.toggle_theme()  # the button in the left menu keeps the check mark in step
+    assert window.theme_actions["light"].isChecked()
 
 
 def test_side_panel_opens_narrower_than_the_text(qtbot, tmp_path: Path) -> None:
@@ -218,3 +228,14 @@ def test_start_waits_while_the_database_is_read_only() -> None:
     calls.clear()
     with pytest.raises(sqlite3.OperationalError):
         _when_writable(step, attempts=2, pause=0)
+
+
+def test_left_menu_lists_the_translations_in_the_family_order(qtbot) -> None:
+    from mybible.ui.screens.sidebar import Sidebar
+
+    ids = ["NIV", "KJV", "HDB", "NKSV", "EASY", "BARUN", "KLB", "kor-krv-user", "new"]
+    sidebar = Sidebar()
+    qtbot.addWidget(sidebar)
+    sidebar.set_translations([BibleTranslation(i, i, "ko", "new" if i == "new" else i, "x", "x") for i in ids], "KJV")
+    shown = [sidebar._translations.itemAt(n).widget().text().split("  ", 1)[1] for n in range(sidebar._translations.count())]
+    assert shown == ["개역개정", "현대인의 성경", "바른성경", "쉬운성경", "표준새번역", "현대어성경", "KJV", "NIV (1984)", "new"]
