@@ -41,6 +41,20 @@ def _client_file() -> Path | None:
     return next((f / "google-client.json" for f in folders if f and (f / "google-client.json").is_file()), None)
 
 
+_KEPT_LOCALES = {"ko.pak", "en-US.pak", "en-GB.pak"}
+
+
+def _prune(app: Path) -> int:
+    """Drop what PySide6 brings that a user never loads; returns the bytes saved."""
+    pyside = app / "_internal" / "PySide6"
+    unused = [*pyside.glob("resources/*.debug.pak"), *pyside.glob("resources/qtwebengine_devtools_resources.pak")]
+    unused += [f for f in pyside.glob("translations/qtwebengine_locales/*.pak") if f.name not in _KEPT_LOCALES]
+    saved = sum(f.stat().st_size for f in unused)
+    for file in unused:
+        file.unlink()
+    return saved
+
+
 def _compiler() -> str:
     found = shutil.which("ISCC")
     for base in (LOCAL / "Programs", Path(r"C:\Program Files (x86)"), Path(r"C:\Program Files")):
