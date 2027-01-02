@@ -90,6 +90,11 @@ class ContentSetupDialog(QDialog):
         layout.addLayout(buttons)
 
     # -- from a shared link ---------------------------------------------------
+    def use_link(self, link: str) -> None:
+        """A link that is already known: nothing to type, unless it fails."""
+        self.link_input.setText(link)
+        self.link_input.hide()
+
     def _update_fetch(self) -> None:
         self.fetch_button.setEnabled(not self.busy and file_id_from_link(self.link_input.text()) is not None)
         self.fetch_button.setDefault(self.fetch_button.isEnabled())
@@ -144,6 +149,8 @@ class ContentSetupDialog(QDialog):
         if error is None:
             self.accept()
         else:
+            if self._drive is not None:
+                self.link_input.show()  # the known link may be the trouble
             self.summary.setText(str(error))
 
     def reject(self) -> None:

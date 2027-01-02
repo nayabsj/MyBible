@@ -238,6 +238,13 @@ class MainWindow(QMainWindow):
         self.reader.chapter_changed.connect(self._restart_stay)
         self.reader.verse_list.memo_clicked.connect(self._open_memo_at)
         self.reader.new_memo_requested.connect(self.new_qt_if_possible)
+        if self._content is not None:
+            self.reader.content_login_requested.connect(
+                lambda: self.import_content(first_run=True, link=links.BASE_DATA_ZIP))
+            self.reader.content_file_requested.connect(
+                lambda: self.import_content(first_run=True, choose_file=True))
+            self.reader.offer_content(
+                login=self._drive_sync is not None and self._drive_sync.drive.configured, file=True)
         if self.reader.chapter is not None:
             self._record_visit(self.reader.book_id, self.reader.chapter)
 
@@ -685,26 +692,33 @@ class MainWindow(QMainWindow):
 
     def start(self) -> None:
         """Once the window is up: ask for the base data, or look for a newer copy on Drive."""
-        if self._content is not None and not self._content.has_bible():
+        content = self._content
+        if content is not None and not content.has_bible():
             self.import_content(first_run=True)
-        elif self.updates is not None:
-            self.updates.on_start(lambda: self.drive.on_start(self._content, self.update_content))
+            if content.has_bible():
+                return
+            content = None  # put off: do not ask again as a "newer version"
+        # A newer app and the user's own records do not depend on having the text.
+        if self.updates is not None:
+            self.updates.on_start(lambda: self.drive.on_start(content, self.update_content))
         elif self.drive is not None:
-            self.drive.on_start(self._content, self.update_content)
+            self.drive.on_start(content, self.update_content)
 
     def update_content(self, file_id: str) -> None:
         """Fetch the newer version of the shared base data."""
         self.import_content(first_run=False, link=f"https://drive.google.com/file/d/{file_id}/view")
 
-    def import_content(self, first_run: bool, link: str = "") -> None:
+    def import_content(self, first_run: bool, link: str = "", choose_file: bool = False) -> None:
         dialog = ContentSetupDialog(
             self._content, self, first_run=first_run,
             drive=self._drive_sync.drive if self._drive_sync is not None else None,
         )
         self.stop_narration()
-        dialog.link_input.setText(link or links.BASE_DATA_ZIP)
+        dialog.use_link(link or links.BASE_DATA_ZIP)
         if link:  # an update that was already agreed to starts by itself
             QTimer.singleShot(0, dialog.fetch)
+        elif choose_file:
+            QTimer.singleShot(0, dialog.choose_file)
         if dialog.exec() != ContentSetupDialog.DialogCode.Accepted:
             return
         self.content_installed(first_run)

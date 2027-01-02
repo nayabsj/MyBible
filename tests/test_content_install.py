@@ -11,7 +11,7 @@ import pytest
 
 from mybible.application.bible_reader import BibleReaderService
 from mybible.domain.bible import BibleBook, BibleReference, BibleTranslation, BibleVerse
-from mybible.errors import ContentInstallError
+from mybible.errors import ContentInstallError, DriveError
 from mybible.storage.bible_repository import SQLiteBibleRepository
 from mybible.storage.content_install import ContentInstaller
 from mybible.storage.database import SQLiteDatabase
@@ -129,3 +129,51 @@ def test_data_that_did_not_come_through_the_link_still_follows_the_fixed_file(tm
     assert installer.source() == ("fixed-file-id", "")
     installer.remember_source("another-file-id", "2027-01-02T00:00:00Z")
     assert installer.source() == ("another-file-id", "2027-01-02T00:00:00Z")
+
+
+def test_the_empty_screen_offers_both_ways_and_other_checks_still_run(qtbot, monkeypatch, tmp_path: Path) -> None:
+    from mybible.application.bible_reader import BibleReaderService
+    from mybible.storage.bible_repository import SQLiteBibleRepository
+    from mybible.ui.screens.main_window import MainWindow
+
+    database = SQLiteDatabase(tmp_path / "user.db")
+    database.migrate()
+    installer = ContentInstaller(database, tmp_path / "backups")
+    window = MainWindow(BibleReaderService(SQLiteBibleRepository(database)), content=installer)
+    qtbot.addWidget(window)
+    assert not window.reader.content_actions.isHidden()
+    assert window.reader.login_content_button.isHidden()  # no Google client here
+    assert not window.reader.file_content_button.isHidden()
+
+    asked, checked = [], []
+    monkeypatch.setattr(window, "import_content", lambda **kwargs: asked.append(kwargs))
+    window.reader.file_content_button.click()
+    assert asked == [{"first_run": True, "choose_file": True}]
+
+    class Updates:
+        def on_start(self, then):
+            checked.append("app")
+            then()
+
+    class Drive:
+        def on_start(self, content, update):
+            checked.append(content)
+
+    window.updates, window.drive = Updates(), Drive()
+    window.start()  # the first-run dialog is put off
+    assert checked == ["app", None]
+    window.updates = window.drive = None  # the stand-ins cannot be closed
+
+
+def test_a_known_link_is_not_asked_for_unless_it_fails(qtbot, tmp_path: Path) -> None:
+    class Drive:
+        configured = True
+
+    database = SQLiteDatabase(tmp_path / "user.db")
+    database.migrate()
+    dialog = ContentSetupDialog(ContentInstaller(database, tmp_path / "backups"), drive=Drive())
+    qtbot.addWidget(dialog)
+    dialog.use_link("https://drive.google.com/file/d/a-known-file-id/view")
+    assert dialog.link_input.isHidden() and dialog.fetch_button.isEnabled()
+    dialog._fetch_done(DriveError("파일을 찾을 수 없습니다."))
+    assert not dialog.link_input.isHidden()

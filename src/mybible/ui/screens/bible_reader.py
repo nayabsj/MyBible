@@ -49,6 +49,8 @@ class BibleReaderWidget(QWidget):
     chapter_changed = Signal(str, int)  # book_id, chapter
     study_changed = Signal()  # a highlight or bookmark was added or removed
     new_memo_requested = Signal()
+    content_login_requested = Signal()  # the two ways offered while there is no text
+    content_file_requested = Signal()
 
     def __init__(
         self,
@@ -193,6 +195,19 @@ class BibleReaderWidget(QWidget):
         layout.addLayout(self.toolbar)
         layout.addWidget(self.title_label)
         layout.addWidget(self.status_label)
+        self.login_content_button = QPushButton("Google 로그인해서 받기")
+        self.login_content_button.clicked.connect(self.content_login_requested.emit)
+        self.file_content_button = QPushButton("받은 ZIP 파일 선택…")
+        self.file_content_button.clicked.connect(self.content_file_requested.emit)
+        self._content_ways = (False, False)  # by login, from a file
+        self.content_actions = QWidget()
+        actions = QHBoxLayout(self.content_actions)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.addWidget(self.login_content_button)
+        actions.addWidget(self.file_content_button)
+        actions.addStretch()
+        self.content_actions.hide()
+        layout.addWidget(self.content_actions)
         layout.addWidget(self.verse_list, 1)
         deselect = QShortcut(QKeySequence("Esc"), self, self.clear_selection)
         deselect.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -323,6 +338,13 @@ class BibleReaderWidget(QWidget):
         menu.exec(self.verse_list.viewport().mapToGlobal(point))
 
     # -- navigation -----------------------------------------------------
+    def offer_content(self, *, login: bool, file: bool) -> None:
+        """Which ways of getting the base data to show on the empty screen."""
+        self._content_ways = (login, file)
+        self.login_content_button.setVisible(login)
+        self.file_content_button.setVisible(file)
+        self.reload()
+
     def reload(self) -> None:
         current = self.translation_combo.currentData()
         self.translation_combo.blockSignals(True)
@@ -592,12 +614,16 @@ class BibleReaderWidget(QWidget):
                 self.chapter_list.setCurrentItem(item)
 
         self.verse_list.clear()
+        self.content_actions.setVisible(self.chapter is None and any(self._content_ways))
         self.previous_button.setEnabled(bool(chapters))
         self.next_button.setEnabled(bool(chapters))
         if self.chapter is None:
             self.title_label.setText("")
             self.reference_button.setText("책 선택 ▾")
-            self.status_label.setText("허가된 성경 데이터가 아직 없습니다. ‘설정 → 데이터 → 기본 데이터 가져오기’로 받으세요.")
+            self.status_label.setText(
+                "성경 본문이 아직 없습니다. 받는 방법을 골라 주세요." if any(self._content_ways)
+                else "허가된 성경 데이터가 아직 없습니다. ‘설정 → 데이터 → 기본 데이터 가져오기’로 받으세요."
+            )
             return
         verses = self._service.verses(translation_id, book_id, self.chapter)
         self.title_label.setText(f"{self.book_name(book_id)} {self.chapter}장")
