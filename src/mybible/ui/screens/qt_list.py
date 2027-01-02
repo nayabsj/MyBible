@@ -6,17 +6,18 @@ from datetime import datetime
 from html import escape
 from typing import Callable
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor, QTextDocument
+from PySide6.QtCore import QRectF, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QTextDocument
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QStyle,
     QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
 from mybible.domain.bible import BibleReference
+from mybible.domain.qt import QT_CATEGORIES
 from mybible.storage.qt_repository import QTRepository
 from mybible.storage.study_repository import StudyRepository
-from mybible.ui.themes.tokens import THEMES
+from mybible.ui.themes.tokens import CATEGORY_COLORS, THEMES
 
 _ID = Qt.ItemDataRole.UserRole  # qt_id of a note, None for a highlight
 _PLACE = Qt.ItemDataRole.UserRole + 1  # BibleReference of a highlight
@@ -38,6 +39,32 @@ def ago(then: datetime, now: datetime | None = None) -> str:
     return f"{days // 365}년 전"
 
 
+_SCALE = 3  # badges are drawn larger than shown, to stay sharp on scaled screens
+
+
+def category_badge(category: str, font: QFont) -> tuple[QImage, QSize]:
+    """The category name on a rounded colour, and the size to show it at."""
+    small = QFont(font)
+    small.setPixelSize(11)
+    small.setBold(True)
+    metrics = QFontMetrics(small)
+    size = QSize(metrics.horizontalAdvance(QT_CATEGORIES[category]) + 14, metrics.height() + 2)
+    image = QImage(size * _SCALE, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.scale(_SCALE, _SCALE)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(CATEGORY_COLORS[category]))
+    area = QRectF(0, 0, size.width(), size.height())
+    painter.drawRoundedRect(area, 6, 6)
+    painter.setFont(small)
+    painter.setPen(QColor("white"))
+    painter.drawText(area, Qt.AlignmentFlag.AlignCenter, QT_CATEGORIES[category])
+    painter.end()
+    return image, size
+
+
 class _CardDelegate(QStyledItemDelegate):
     def _colors(self) -> dict:
         return THEMES[getattr(self.parent().window(), "theme", "light")]
@@ -46,6 +73,9 @@ class _CardDelegate(QStyledItemDelegate):
         document = QTextDocument()
         document.setDocumentMargin(8)
         document.setDefaultFont(self.parent().font())
+        for category in QT_CATEGORIES:
+            image, _ = category_badge(category, self.parent().font())
+            document.addResource(QTextDocument.ResourceType.ImageResource, QUrl(f"badge:{category}"), image)
         document.setHtml(f"<div style='color:{self._colors()['text_primary']}'>{index.data(_HTML)}</div>")
         document.setTextWidth(max(width, 120))
         return document
@@ -90,12 +120,13 @@ class QTListWidget(QWidget):
         self._chapter: tuple[str, int] | None = None
         self.search_input, self.list_widget = QLineEdit(), QListWidget()
         self.search_input.setPlaceholderText("제목, 본문, 태그 검색")
+        self.search_input.setProperty("search", True)
         self.kind_combo, self.order_combo = QComboBox(), QComboBox()
-        for label, key in (("모두", "all"), ("노트", "qt"), ("형광펜", "highlight")):
+        kinds = [(label, key) for key, label in QT_CATEGORIES.items()]
+        for label, key in (("모두", "all"), *kinds, *([("형광펜", "highlight")] if study else [])):
             self.kind_combo.addItem(label, key)
         for label, key in (("최종 수정 순", "updated"), ("만든 날짜 순", "created"), ("제목 순", "title"), ("성경 순", "bible")):
             self.order_combo.addItem(label, key)
-        self.kind_combo.setVisible(study is not None)
         self.chapter_only = QCheckBox("이 장만")
         self.empty_label = QLabel()
         self.empty_label.setProperty("role", "secondary")
@@ -141,14 +172,18 @@ class QTListWidget(QWidget):
         kind = self.kind_combo.currentData()
         if kind != "highlight":
             for item in self._repository.list_summaries(query, *(chapter or (None, None)), order=self.order_combo.currentData()):
+                if kind != "all" and item.category != kind:
+                    continue
                 place = self._format(item.reference) if item.reference else "연결 구절 없음"
-                visibility = "🔒 비공개" if item.visibility == "private" else "👥 공유"
+                _, size = category_badge(item.category, self.list_widget.font())
+                badge = (f"<img src='badge:{item.category}' width='{size.width()}' height='{size.height()}'"
+                         " style='vertical-align: middle'>")
                 self._add(
-                    f"<b>{escape(place)}</b><br>{escape(item.title)}<br>"
-                    f"<span style='color:#929187'>{escape(item.snippet[:60])}<br>{ago(item.updated_at)} · {visibility}</span>",
-                    f"{item.title}\n{place}", item.qt_id, None,
+                    f"<b>{escape(place)}</b><br>{badge}&nbsp; {escape(item.title)}<br>"
+                    f"<span style='color:#929187'>{escape(item.snippet[:60])}<br>{ago(item.updated_at)}</span>",
+                    f"[{QT_CATEGORIES[item.category]}] {item.title}\n{place}", item.qt_id, None,
                 )
-        if self._study is not None and kind != "qt":
+        if self._study is not None and kind in ("all", "highlight"):
             for mark in self._study.all_highlights():
                 if chapter and (mark.book_id, mark.chapter) != chapter:
                     continue
@@ -166,7 +201,7 @@ class QTListWidget(QWidget):
         count = self.list_widget.count()
         self.count_label.setText(f"{count}개의 결과")
         filtered = bool(chapter or query or kind != "all")
-        self.empty_label.setText("조건에 맞는 노트가 없습니다." if filtered else "아직 노트가 없습니다. 절을 선택하고 오른쪽에 작성해 보세요.")
+        self.empty_label.setText("조건에 맞는 노트가 없습니다." if filtered else "아직 노트가 없습니다. 절을 선택하고 ‘새 노트’를 눌러 보세요.")
         self.empty_label.setVisible(count == 0)
 
     def _add(self, html: str, text: str, qt_id: str | None, place: BibleReference | None) -> None:

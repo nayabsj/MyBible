@@ -3,29 +3,31 @@
 from __future__ import annotations
 
 import json
-import zipfile
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
 from PySide6.QtGui import QActionGroup, QKeySequence, QShortcut
 from PySide6.QtTextToSpeech import QTextToSpeech
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QHBoxLayout, QMainWindow, QMenu, QMessageBox, QSplitter,
+    QApplication, QFileDialog, QHBoxLayout, QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter,
     QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from mybible.application.app_update import AppUpdater
 from mybible.application.bible_reader import BibleReaderService
 from mybible.application.qt import QTService
-from mybible.errors import BackupError, BibleImportValidationError
+from mybible.application.drive_sync import DriveSync
+from mybible.errors import BackupError
+from mybible.storage.content_install import ContentInstaller
 from mybible.storage.backup import BackupService
-from mybible.storage.bible_import import BibleArchiveInstaller
 from mybible.storage.hymn_repository import HymnRepository
 from mybible.storage.qt_repository import QTRepository
 from mybible.storage.reading_repository import ReadingRepository
 from mybible.storage.study_repository import StudyRepository
 from mybible.storage.video_repository import VideoRepository
+from mybible.ui.screens.content_setup import ContentSetupDialog
+from mybible.ui.screens.drive_panel import DriveController
 from mybible.ui.components.verse_view import DEFAULT_FONT
-from mybible.ui.screens.bible_install import BibleInstallWidget
 from mybible.ui.screens.bible_reader import BibleReaderWidget, ghost_button
 from mybible.ui.screens.hymn_panel import HymnPanel
 from mybible.ui.screens.markdown_web_editor import MarkdownWebEditor
@@ -39,17 +41,19 @@ from mybible.ui.screens.reading_plan import AUTO_SECONDS, ReadingPlanPage
 from mybible.ui.screens.sidebar import Sidebar
 from mybible.ui.screens.video_player import VideoPlayer, create_web_view
 from mybible.ui.screens.workspace import BibleWorkspace
+from mybible.ui.screens.update_panel import UpdateController
+from mybible import __version__
 from mybible.ui.themes import apply_theme
 
 _OPTIONS = ("show_headings", "show_numbers", "show_highlights", "show_memos")
 _NARROW_WINDOW = 1200  # below this the left menu shows icons only
+_SIDE_WIDTH = 400  # the side panel until the user drags it; the text gets the rest
 
 
 class MainWindow(QMainWindow):
     def __init__(
         self,
         bible_reader: BibleReaderService,
-        bible_installer: BibleArchiveInstaller | None = None,
         qt_service: QTService | None = None,
         qt_repository: QTRepository | None = None,
         settings: QSettings | None = None,
@@ -61,6 +65,9 @@ class MainWindow(QMainWindow):
         study: StudyRepository | None = None,
         documents: Path | None = None,
         reading: ReadingRepository | None = None,
+        drive: DriveSync | None = None,
+        content: ContentInstaller | None = None,
+        updater: AppUpdater | None = None,
     ) -> None:
         super().__init__()
         if qt_service is not None:
@@ -68,9 +75,13 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("MyBible")
         self.setMinimumSize(960, 640)
         self.resize(1440, 900)
-        self._bible_installer = bible_installer
         self._settings = settings
         self._backup = backup
+        self._drive_sync = drive
+        self._content = content
+        self._updater = updater
+        self.updates: UpdateController | None = None
+        self.drive: DriveController | None = None
         self._videos = videos
         self._study = study
         self._reading = reading
@@ -144,7 +155,8 @@ class MainWindow(QMainWindow):
         add_menu.aboutToShow.connect(lambda: self._fill_side_menu(add_menu))
         self.side_add_button.setMenu(add_menu)
         self.side_tabs.setCornerWidget(self.side_add_button)
-        self.side_column.setVisible(self.side_tabs.count() > 0)
+        if self.side_tabs.count() == 0:
+            self.side_column.hide()
 
         self.center = QStackedWidget()
         self.center.addWidget(bible_page)
@@ -172,12 +184,12 @@ class MainWindow(QMainWindow):
         self.splitter.addWidget(self.center)
         self.splitter.addWidget(self.side_column)
         self.splitter.setStretchFactor(0, 1)
-        self.splitter.setSizes([700, 560])
+        self._size_side = True  # until shown once, or a saved width is restored
 
         self.sidebar = Sidebar()
         self.sidebar.chosen.connect(self.choose_menu)
         self.sidebar.translation_chosen.connect(self.choose_translation)
-        self.sidebar.find_requested.connect(self.find)
+        self.sidebar.toggle_requested.connect(self.toggle_menu)
         central = QWidget()
         layout = QHBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -187,26 +199,28 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.sidebar.set_translations(self.reader.translations(), self.reader.translation_combo.currentData())
         self.sidebar.mark_page("bible")
+        self.sidebar.buttons["history"].setVisible(study is not None)
         self.reader.translation_combo.currentIndexChanged.connect(
             lambda _: self.sidebar.mark_translation(self.reader.translation_combo.currentData())
         )
 
-        self.navigator_button = ghost_button("☰", "왼쪽 메뉴 접기·펼치기", self.toggle_menu)
         self.back_button = ghost_button("‹", "읽던 곳으로 뒤로", lambda: self.step_history(-1))
         self.forward_button = ghost_button("›", "앞으로", lambda: self.step_history(1))
         self.history_button = ghost_button("기록", "최근에 읽은 곳")
         history_menu = QMenu(self.history_button)
         history_menu.aboutToShow.connect(lambda: self._fill_history(history_menu))
         self.history_button.setMenu(history_menu)
-        self.history_button.setVisible(study is not None)
+        if study is None:
+            self.history_button.hide()
         self.wide_button = ghost_button("넓게 편집", "창 전체에서 서식 편집")
         self.wide_button.setCheckable(True)
         self.wide_button.toggled.connect(self.set_full_editor)
-        for index, button in enumerate((self.navigator_button, self.back_button, self.forward_button)):
+        for index, button in enumerate((self.back_button, self.forward_button)):
             self.reader.toolbar.insertWidget(index, button)
         self.workspace.tab_row.addWidget(self.history_button)
         self.read_button = ghost_button("✓ 읽음", "이 장을 읽었다고 성경통독표에 기록", self.mark_read)
-        self.read_button.setVisible(reading is not None)
+        if reading is None:
+            self.read_button.hide()
         self.workspace.tab_row.addWidget(self.read_button)
         # The chapter being stayed on, the seconds spent there, and whether it has been marked already.
         self._staying: tuple[str, int] | None = None
@@ -233,9 +247,11 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+D"), self, self.reader.toggle_bookmark)
         QShortcut(QKeySequence("Ctrl+="), self, lambda: self.reader.change_font_size(1))
         QShortcut(QKeySequence("Ctrl+-"), self, lambda: self.reader.change_font_size(-1))
+        self.escape_shortcut = QShortcut(QKeySequence("Esc"), self.side_column, self.close_current_side)
+        self.escape_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         if self.qt_panel is not None:
             menu = self.menuBar().addMenu("노트")
-            menu.addAction("옆에서 간단히 쓰기", self.open_quick_qt)
+            menu.addAction("옆에서 간단히 쓰기", self.write_quick_qt)
             menu.addAction("넓게 편집", self.open_full_editor)
             new_action = menu.addAction("새 노트", self.new_qt)
             new_action.setShortcut(QKeySequence("Ctrl+N"))
@@ -258,27 +274,56 @@ class MainWindow(QMainWindow):
             self.narration_actions[source] = action
         if self.video is not None:
             settings_menu.addAction("낭독 영상 연결…", self.open_video_manager)
-        if self._bible_installer is None and self._backup is None:
-            return
+        if self._backup is not None or self._content is not None:
+            self._build_data_menu(settings_menu)
+        settings_menu.addAction("About", self.show_about)
+
+    def _build_data_menu(self, settings_menu: QMenu) -> None:
         data_menu = settings_menu.addMenu("데이터")
-        if self._bible_installer is not None:
-            data_menu.addAction("성경 본문 설치…", self._open_bible_installer)
-            data_menu.addAction("KJV 본문 설치…", self.choose_kjv)
-            data_menu.addAction("NIV (1984) 본문 설치…", self.choose_niv)
-            data_menu.addAction("현대인의 성경(KLB) 본문 설치…", self.choose_klb)
-            data_menu.addAction("현대인의 성경 각주 설치…", self.choose_klb_notes)
-            data_menu.addAction("현대어성경 본문 설치…", self.choose_hdb)
-            data_menu.addAction("표준새번역 본문 설치…", self.choose_nksv)
-            data_menu.addAction("쉬운성경 본문 설치…", self.choose_easy)
-            data_menu.addAction("바른성경 본문 설치…", self.choose_barun)
+        if self._content is not None:
+            data_menu.addAction("기본 데이터 가져오기…", lambda: self.import_content(first_run=False))
         if self._backup is not None:
             data_menu.addAction("백업 만들기…", self.choose_backup)
             data_menu.addAction("백업에서 복원…", self.choose_restore)
+        if self._drive_sync is not None:
+            self.drive = DriveController(
+                self, self._drive_sync, data_menu, self._settings, self.restore_backup,
+                lambda text: self.statusBar().showMessage(text, 10000),
+            )
+            if self._updater is not None:
+                self.updates = UpdateController(self, self._updater, self.drive)
+
+    def about_box(self) -> tuple[QMessageBox, QPushButton | None]:
+        """The version, with a way to look for a newer one where Drive is in use."""
+        box = QMessageBox(self)
+        box.setWindowTitle("About")
+        box.setIconPixmap(self.windowIcon().pixmap(48, 48))
+        box.setText(f"MyBible {__version__}")
+        check = None
+        if self.updates is not None and self.updates.updater.drive.signed_in:
+            check = box.addButton("업데이트 확인", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
+        return box, check
+
+    def show_about(self) -> None:
+        box, check = self.about_box()
+        box.exec()
+        if check is not None and box.clickedButton() is check:
+            self.updates.check_now()
+        box.deleteLater()
 
     # -- left menu and pages ---------------------------------------------------
     def choose_menu(self, key: str) -> None:
         if key in self.pages:
             self.show_page(key)
+        elif key == "history":
+            menu = QMenu(self)
+            self._fill_history(menu)
+            if menu.isEmpty():
+                menu.addAction("아직 읽은 곳이 없습니다").setEnabled(False)
+            button = self.sidebar.buttons["history"]
+            menu.exec(button.mapToGlobal(button.rect().topRight()))
+            menu.deleteLater()
         elif key == "search":
             self._focus_search()
         elif key == "memo" and self.qt_panel is not None:
@@ -340,14 +385,16 @@ class MainWindow(QMainWindow):
             self.reader.translation_combo.setCurrentIndex(index)
         self.sidebar.mark_translation(self.reader.translation_combo.currentData())
 
-    def find(self, query: str) -> None:
-        self.show_page("bible")
-        self.reader.search_input.setText(query)
-        self.reader.submit_query(query)
-
     def toggle_menu(self) -> None:
         self._menu_chosen = True
         self.sidebar.set_collapsed(not self.sidebar.collapsed)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._size_side:  # only now does the splitter have its real width
+            self._size_side = False
+            self.layout().activate()
+            self.splitter.setSizes([max(self.splitter.width() - _SIDE_WIDTH, 0), _SIDE_WIDTH])
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -482,6 +529,17 @@ class MainWindow(QMainWindow):
         if self.side_tabs.count() == 0:
             self._show_side(False)
 
+    def close_current_side(self) -> None:
+        """Esc: leave the wide editor, then close the note editor, then the side tab."""
+        if self.wide_button.isChecked():
+            self.wide_button.setChecked(False)
+        elif self.qt_panel is not None and self.side_tabs.currentWidget() is self.qt_panel \
+                and not self.qt_panel.editor.isHidden():
+            self.qt_panel.close_editor()
+        elif self.side_tabs.currentIndex() >= 0:
+            self.close_side(self.side_tabs.currentIndex())
+            self.reader.verse_list.setFocus()
+
     def open_sides(self) -> list[str]:
         return [self.side_tabs.tabText(index) for index in range(self.side_tabs.count())]
 
@@ -527,6 +585,12 @@ class MainWindow(QMainWindow):
     def open_quick_qt(self) -> None:
         self.wide_button.setChecked(False)
         self._show_qt()
+
+    def write_quick_qt(self) -> None:
+        """Open the side editor, with whatever was last in it."""
+        self.open_quick_qt()
+        self.qt_panel.show_editor()
+        self.qt_panel.editor.markdown_input.setFocus()
 
     def open_full_editor(self) -> None:
         self._show_qt()
@@ -600,6 +664,7 @@ class MainWindow(QMainWindow):
             return False
         if self.qt_panel is not None:
             self.qt_panel.editor.new_document()
+            self.qt_panel.close_editor()
             self.qt_panel.list.refresh()
         self.reload_bible()
         if self._reading is not None:
@@ -617,6 +682,60 @@ class MainWindow(QMainWindow):
         self.workspace.reload()
         self.sidebar.set_translations(self.reader.translations(), self.reader.translation_combo.currentData())
         self.show_page("bible")
+
+    def start(self) -> None:
+        """Once the window is up: ask for the base data, or look for a newer copy on Drive."""
+        if self._content is not None and not self._content.has_bible():
+            self.import_content(first_run=True)
+        elif self.updates is not None:
+            self.updates.on_start(lambda: self.drive.on_start(self._content, self.update_content))
+        elif self.drive is not None:
+            self.drive.on_start(self._content, self.update_content)
+
+    def update_content(self, file_id: str) -> None:
+        """Fetch the newer version of the shared base data."""
+        self.import_content(first_run=False, link=f"https://drive.google.com/file/d/{file_id}/view")
+
+    def import_content(self, first_run: bool, link: str = "") -> None:
+        dialog = ContentSetupDialog(
+            self._content, self, first_run=first_run,
+            drive=self._drive_sync.drive if self._drive_sync is not None else None,
+        )
+        self.stop_narration()
+        if link:
+            dialog.link_input.setText(link)
+            QTimer.singleShot(0, dialog.fetch)
+        if dialog.exec() != ContentSetupDialog.DialogCode.Accepted:
+            return
+        self.content_installed(first_run)
+
+    def content_installed(self, first_run: bool) -> None:
+        if self._videos is not None:
+            self._videos.seed()  # links shipped with this version, if newer than the received ones
+        self.reload_bible()
+        if self.video is not None:
+            self.video.refresh()
+        if self.hymn_panel is not None:
+            self.hymn_panel.refresh()
+        self.statusBar().showMessage("기본 데이터를 가져왔습니다.", 10000)
+        if first_run:
+            self._offer_records()
+
+    def _offer_records(self) -> None:
+        """After the first install, fetch what this user made on another computer."""
+        if self.drive is None or not self._drive_sync.drive.configured:
+            return
+        if self._drive_sync.drive.signed_in:  # signed in to get the base data
+            self.drive.check_now(quiet=False)
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("개인 데이터")
+        box.setText("다른 PC에서 쓰던 노트와 기록이 있나요?")
+        fetch = box.addButton("Google 로그인해서 불러오기", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("새로 시작", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is fetch:
+            self.drive.sign_in()
 
     def _auto_backup(self) -> None:
         if self._backup is None:
@@ -661,8 +780,10 @@ class MainWindow(QMainWindow):
             state = settings.value(key)
             if state:
                 widget.restoreState(state)
+                if widget is self.splitter:
+                    self._size_side = False
         combo = self.reader.translation_combo
-        combo.setCurrentIndex(max(combo.findData(settings.value("reader/translation")), 0))
+        combo.setCurrentIndex(max(combo.findData(settings.value("reader/translation") or combo.currentData()), 0))
         self.reader.set_parallel_translation(settings.value("reader/parallel_translation"))
         self.reader.notes_button.setChecked(settings.value("reader/notes") in (True, "true"))
         self.reader.parallel_button.setChecked(settings.value("reader/parallel") in (True, "true"))
@@ -721,8 +842,8 @@ class MainWindow(QMainWindow):
             settings.setValue("chapter", self.reader.chapter)
 
     def _persisted_splitters(self):
-        yield "window/main", self.splitter
-        if self.qt_panel is not None:
+        yield "window/main-v2", self.splitter  # v2: narrower side panel by default
+        if self.qt_panel is not None and not self.qt_panel.editor.isHidden():
             yield "window/memo", self.qt_panel.splitter
 
     def closeEvent(self, event) -> None:
@@ -732,88 +853,7 @@ class MainWindow(QMainWindow):
         self.stop_narration()
         self._save_settings()
         self._auto_backup()
+        if self.drive is not None:
+            self.drive.on_exit()
         super().closeEvent(event)
 
-    def choose_kjv(self) -> None:
-        self._choose_text("KJV", self.install_kjv)
-
-    def choose_niv(self) -> None:
-        self._choose_text("NIV", self.install_niv)
-
-    def choose_klb(self) -> None:
-        self._choose_text("현대인의 성경", self.install_klb, "압축 파일 (*.zip)")
-
-    def choose_hdb(self) -> None:
-        self._choose_text("현대어성경", self.install_hdb)
-
-    def choose_nksv(self) -> None:
-        self._choose_text("표준새번역", self.install_nksv)
-
-    def choose_easy(self) -> None:
-        self._choose_text("쉬운성경", self.install_easy)
-
-    def choose_barun(self) -> None:
-        self._choose_text("바른성경", self.install_barun)
-
-    def choose_klb_notes(self) -> None:
-        self._choose_text("현대인의 성경 각주", self.install_klb_notes, "각주 파일 (*.tsv)")
-
-    def _choose_text(self, name: str, install, files: str = "텍스트 파일 (*.txt)") -> None:
-        path, _ = QFileDialog.getOpenFileName(self, f"{name} 파일 선택", "", files)
-        if path:
-            install(Path(path))
-
-    def install_kjv(self, path: Path) -> bool:
-        return self._install_text("KJV", self._bible_installer.install_kjv, path)
-
-    def install_niv(self, path: Path) -> bool:
-        return self._install_text("NIV", self._bible_installer.install_niv, path)
-
-    def install_klb(self, path: Path) -> bool:
-        return self._install_text("현대인의 성경", self._bible_installer.install_klb, path)
-
-    def install_hdb(self, path: Path) -> bool:
-        return self._install_text("현대어성경", self._bible_installer.install_hdb, path)
-
-    def install_nksv(self, path: Path) -> bool:
-        return self._install_text("표준새번역", self._bible_installer.install_nksv, path)
-
-    def install_easy(self, path: Path) -> bool:
-        return self._install_text("쉬운성경", self._bible_installer.install_easy, path)
-
-    def install_barun(self, path: Path) -> bool:
-        return self._install_text("바른성경", self._bible_installer.install_barun, path)
-
-    def install_klb_notes(self, path: Path) -> bool:
-        try:
-            count = self._bible_installer.install_klb_notes(path)
-        except (BibleImportValidationError, OSError, UnicodeDecodeError) as error:
-            QMessageBox.warning(self, "각주 설치 실패", str(error))
-            return False
-        self.reload_bible()
-        self.statusBar().showMessage(f"현대인의 성경 각주 {count:,}개를 설치했습니다. ‘각주’ 버튼으로 볼 수 있습니다.")
-        return True
-
-    def _install_text(self, name: str, install, path: Path) -> bool:
-        try:
-            report = install(path)
-        except (BibleImportValidationError, OSError, UnicodeDecodeError, zipfile.BadZipFile) as error:
-            QMessageBox.warning(self, f"{name} 설치 실패", str(error))
-            return False
-        self.stop_narration()
-        self.reload_bible()
-        self.statusBar().showMessage(f"{name} {report.verses:,}절을 설치했습니다. ‘대조 보기’로 함께 볼 수 있습니다.")
-        return True
-
-    def _open_bible_installer(self) -> None:
-        if self._bible_installer is None:
-            return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("성경 본문 설치")
-        dialog.resize(620, 360)
-        widget = BibleInstallWidget(self._bible_installer, dialog)
-        widget.installed.connect(self.stop_narration)
-        widget.installed.connect(self.reload_bible)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(widget)
-        dialog.exec()

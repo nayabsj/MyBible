@@ -45,7 +45,7 @@ class QTRepository:
         return QTDocument(
             qt_id=row["qt_id"], title=row["title"], markdown=markdown,
             created_at=datetime.fromisoformat(row["created_at"]), updated_at=datetime.fromisoformat(row["updated_at"]),
-            visibility=row["visibility"],
+            visibility=row["visibility"], category=row["category"],
             references=tuple(BibleReference(item["translation_id"], item["book_id"], item["chapter_start"], item["verse_start"],
                                             item["verse_end"] if item["verse_end"] > item["verse_start"] else None) for item in references),
             tags=tuple(item["tag_name"] for item in tags),
@@ -56,7 +56,7 @@ class QTRepository:
     ) -> list[QTSummary]:
         """Search title, body and tags, optionally limited to QTs linked to one chapter."""
         term = f"%{query.strip()}%"
-        sql = """SELECT qt_id, title, updated_at, visibility, substr(plain_text_index, 1, 80) AS snippet FROM qts
+        sql = """SELECT qt_id, title, updated_at, visibility, category, substr(plain_text_index, 1, 80) AS snippet FROM qts
             WHERE (title LIKE ? OR plain_text_index LIKE ?
                    OR EXISTS (SELECT 1 FROM qt_tags t WHERE t.qt_id = qts.qt_id AND t.tag_name LIKE ?))"""
         values: list[object] = [term, term, term]
@@ -81,7 +81,7 @@ class QTRepository:
                 rows = sorted(rows, key=lambda row: _canonical(firsts.get(row["qt_id"]), books))
         return [
             QTSummary(row["qt_id"], row["title"], datetime.fromisoformat(row["updated_at"]), row["visibility"],
-                      row["snippet"], firsts.get(row["qt_id"]))
+                      row["snippet"], firsts.get(row["qt_id"]), row["category"])
             for row in rows
         ]
 
@@ -111,12 +111,12 @@ class QTRepository:
         plain_text = self._plain_text(document.markdown)
         with self._database.connection() as connection:
             connection.execute(
-                """INSERT INTO qts (qt_id, created_at, updated_at, markdown_path, title, visibility, status, plain_text_index, source_hash)
-                VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)
+                """INSERT INTO qts (qt_id, created_at, updated_at, markdown_path, title, visibility, status, plain_text_index, source_hash, category)
+                VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)
                 ON CONFLICT(qt_id) DO UPDATE SET updated_at=excluded.updated_at, markdown_path=excluded.markdown_path,
-                title=excluded.title, plain_text_index=excluded.plain_text_index, source_hash=excluded.source_hash""",
+                title=excluded.title, plain_text_index=excluded.plain_text_index, source_hash=excluded.source_hash, category=excluded.category""",
                 (document.qt_id, document.created_at.isoformat(), document.updated_at.isoformat(), str(path), document.title,
-                 document.visibility, plain_text, source_hash),
+                 document.visibility, plain_text, source_hash, document.category),
             )
             connection.execute("DELETE FROM qt_references WHERE qt_id = ?", (document.qt_id,))
             connection.execute("DELETE FROM qt_tags WHERE qt_id = ?", (document.qt_id,))

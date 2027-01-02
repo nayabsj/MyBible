@@ -53,6 +53,7 @@ class BiblePlayer(QWidget):
         self.continue_check = QCheckBox("다음 장 이어 읽기")
         self.now_label = QLabel()
         self.now_label.setProperty("role", "secondary")
+        self.now_label.setWordWrap(True)  # a long message must not widen the window
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

@@ -81,3 +81,14 @@ def test_search_by_tag_and_chapter_with_verse_ranges(tmp_path: Path) -> None:
     assert [item.qt_id for item in repository.list_summaries("", "2PE", 1)] == [saved.qt_id]
     assert repository.linked_verses("2PE", 1) == {6, 7, 8}
     assert repository.get(saved.qt_id).references == (reference,)
+
+
+def test_notes_from_before_categories_become_general_notes(tmp_path: Path) -> None:
+    database = SQLiteDatabase(tmp_path / "mybible.sqlite3")
+    database.migrate()
+    repository = QTRepository(database, tmp_path / "qt")
+    saved = QTService(repository).save(markdown="원문", title="옛 노트")
+    with database.connection() as connection:
+        connection.execute("ALTER TABLE main.qts DROP COLUMN category")
+    database.migrate()
+    assert repository.get(saved.qt_id).category == "note"

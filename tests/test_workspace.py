@@ -250,3 +250,23 @@ def test_bookmarks_are_removed_from_their_page(qtbot, tmp_path: Path) -> None:
     page.remove_current()
     assert page.places.count() == 0
     assert not any(window.reader.verse_list.item(i).data(BOOKMARK_ROLE) for i in range(3))
+
+
+def test_selection_stays_after_painting_so_the_colour_can_be_changed(qtbot, tmp_path: Path) -> None:
+    window = _window(qtbot, tmp_path)
+    reader = window.reader
+    reader.go_to("GEN", 1, 2)
+    for color in ("yellow", "pink"):
+        reader.highlight(color)
+        assert [reference.verse for reference in reader.selected_references()] == [2]
+    assert reader.verse_list.item(1).data(HIGHLIGHT_ROLE)[-1] == (0, 0, "pink")
+    reader.highlight(None)
+    assert not reader.verse_list.item(1).data(HIGHLIGHT_ROLE)
+    assert reader.selected_references()
+
+    reader.verse_list.text_selection = (1, 0, 2)
+    reader.highlight("green")
+    assert reader.verse_list.selected_text() == (1, 0, 2)
+    reader.deselect_shortcut.activated.emit()
+    assert reader.verse_list.selected_text() is None
+    assert not reader.selected_references()

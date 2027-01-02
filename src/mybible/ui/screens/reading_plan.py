@@ -163,7 +163,7 @@ class ReadingPlanPage(Page):
             chip = QLabel(str(number))
             chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
             chip.setFixedSize(22, 18)
-            chip.setStyleSheet(f"background: {color}; color: #1F1F1D; border-radius: 3px;")
+            chip.setStyleSheet(f"background: {color}; color: #1F1F1D; border-radius: 6px;")
             legend.addWidget(chip)
         hint = QLabel("누르면 +1 · 오른쪽 단추로 고치기와 본문 열기")
         hint.setProperty("role", "secondary")

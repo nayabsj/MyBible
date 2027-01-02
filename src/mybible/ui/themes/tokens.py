@@ -17,3 +17,6 @@ DARK = {
 }
 
 THEMES = {"light": LIGHT, "dark": DARK}
+
+# Badge behind a note category; white text reads on all of them in either theme.
+CATEGORY_COLORS = {"qt": "#55775E", "worship": "#6F639E", "note": "#74706A"}

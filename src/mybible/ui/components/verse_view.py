@@ -60,27 +60,36 @@ def plain_text(verse: BibleVerse) -> str:
 
 _PAINTS = {"yellow": "#FFEB99", "green": "#CDEBB8", "blue": "#C6E2FA", "pink": "#F9D0DC", "selection": "#B9CDBF"}
 _DARK_PAINTS = {"yellow": "#6E5C14", "green": "#36542A", "blue": "#25496B", "pink": "#6B3346", "selection": "#4C6653"}
+
+
+def paint_of(color: str, theme: str) -> str:
+    """The shade a highlight colour is painted in under ``theme``."""
+    return (_DARK_PAINTS if theme == "dark" else _PAINTS)[color]
 _OPEN = 0xF000  # stands in for the start of a paint while the text is escaped
 _CLOSE = 0xF0FF
+# What a run of text can be painted: a highlight, the dragged selection, or a highlight under that selection.
+_PAINT_NAMES = [*_PAINTS, *(f"{name}+selection" for name in _PAINTS if name != "selection")]
 
 
 def _painted(translation_id: str, body: str, offset: int, spans: list[tuple[int, int, str]]) -> tuple[str, int]:
     """Insert paint markers into one body part that starts at ``offset`` of the shown text."""
-    names = list(_PAINTS)
     out: list[str] = []
     position, active = offset, None
     for char in body:
         if ord(char) >= _MARK and ord(char) < _OPEN or _hidden(translation_id, char):
             out.append(char)  # takes no place in the shown text
             continue
-        wanted = next(
-            (color for start, end, color in reversed(spans) if (start, end) == (0, 0) or start <= position < end), None
-        )
+        covering = [
+            color for start, end, color in reversed(spans) if (start, end) == (0, 0) or start <= position < end
+        ]
+        wanted = next((color for color in covering if color != "selection"), None)
+        if "selection" in covering:  # the highlight stays visible, and an underline marks it as selected
+            wanted = f"{wanted}+selection" if wanted else "selection"
         if wanted != active:
             if active is not None:
                 out.append(chr(_CLOSE))
             if wanted is not None:
-                out.append(chr(_OPEN + names.index(wanted)))
+                out.append(chr(_OPEN + _PAINT_NAMES.index(wanted)))
             active = wanted
         out.append(char)
         position += 1
@@ -90,8 +99,10 @@ def _painted(translation_id: str, body: str, offset: int, spans: list[tuple[int,
 
 
 def _with_paint(html: str, paints: dict[str, str]) -> str:
-    for number, name in enumerate(paints):
-        html = html.replace(chr(_OPEN + number), f"<span style='background-color:{paints[name]}'>")
+    for number, name in enumerate(_PAINT_NAMES):
+        color, _, selected = name.partition("+")
+        underline = "; text-decoration:underline" if selected else ""
+        html = html.replace(chr(_OPEN + number), f"<span style='background-color:{paints[color]}{underline}'>")
     return html.replace(chr(_CLOSE), "</span>")
 
 
@@ -216,16 +227,22 @@ class _VerseDelegate(QStyledItemDelegate):
         rect = option.rect
         document, other, origin, number_width, _ = self._layout(index, rect.width())
         painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        highlight = QRectF(rect).adjusted(0, 1, 0, -1)
+        fill = None
         if option.state & QStyle.StateFlag.State_Selected:
-            painter.fillRect(rect, QColor(colors["primary_subtle"]))
-            painter.fillRect(rect.left(), rect.top(), 3, rect.height(), QColor(colors["primary"]))
+            fill = QColor(colors["primary_subtle"])
         elif option.state & QStyle.StateFlag.State_MouseOver:
-            painter.fillRect(rect, QColor(colors["surface_muted"]))
+            fill = QColor(colors["surface_muted"])
+        if fill is not None:
+            painter.setBrush(fill)
+            painter.drawRoundedRect(highlight, 10, 10)
         if index.data(SPEAKING_ROLE):
             tint = QColor(colors["accent"])
             tint.setAlpha(45)
-            painter.fillRect(rect, tint)
-            painter.fillRect(rect.right() - 3, rect.top(), 3, rect.height(), QColor(colors["accent"]))
+            painter.setBrush(tint)
+            painter.drawRoundedRect(highlight, 10, 10)
         body_top = self._body_top(verse, document, self._view.show_headings)
         top = rect.top() + _PADDING // 2
         font = QFont("Malgun Gothic")

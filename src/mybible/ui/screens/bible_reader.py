@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton,
-    QTabBar, QVBoxLayout, QWidget,
+    QTabBar, QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from mybible.application.bible_reader import BibleReaderService
@@ -18,8 +19,11 @@ from mybible.domain.bible import BibleBook, BibleReference, BibleVerse, split_he
 from mybible.storage.study_repository import HIGHLIGHT_COLORS, Highlight, StudyRepository
 from mybible.ui.components.verse_view import (
     BOOKMARK_ROLE, HIGHLIGHT_ROLE, LABEL_ROLE, LINKED_ROLE, PARALLEL_ROLE, SPEAKING_ROLE, VERSE_ROLE,
-    VerseListWidget, plain_text,
+    VerseListWidget, paint_of, plain_text,
 )
+
+
+_ICONS = Path(__file__).resolve().parent.parent / "themes" / "icons"
 
 
 def ghost_button(text: str, tooltip: str, on_click: Callable[[], object] | None = None) -> QPushButton:
@@ -31,6 +35,8 @@ def ghost_button(text: str, tooltip: str, on_click: Callable[[], object] | None 
         button.clicked.connect(lambda _=False: on_click())
     return button
 
+# Opened until the reader picks another: 개역개정.
+DEFAULT_TRANSLATION = "kor-krv-user"
 # Translations with recordings of their own; other Korean ones are read by the 개역개정 videos.
 _OWN_EDITIONS = {"KJV": "en", "NIV": "niv", "KLB": "klb"}
 # Korean translations that no recording reads.
@@ -83,6 +89,7 @@ class BibleReaderWidget(QWidget):
         self.chapter_list.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.chapter_list.setGridSize(QSize(44, 38))
         self.search_input = QLineEdit()
+        self.search_input.setProperty("search", True)
         self.search_input.setPlaceholderText("구절·검색어")
         self.search_input.setMinimumWidth(90)
         self.title_label = QLabel()
@@ -122,6 +129,10 @@ class BibleReaderWidget(QWidget):
         # Books and chapters open over the text when asked for.
         self.navigator = QFrame(self, Qt.WindowType.Popup)
         self.navigator.setProperty("panel", True)
+        # Without these the window behind the rounded corners would show as a square.
+        self.navigator.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+        self.navigator.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
+        self.navigator.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.navigator.setFixedSize(460, 480)
         nav = QVBoxLayout(self.navigator)
         nav.setContentsMargins(8, 8, 8, 8)
@@ -150,7 +161,9 @@ class BibleReaderWidget(QWidget):
         self.view_toolbar = QHBoxLayout()
         self.view_toolbar.setSpacing(2)
         self.star_button = ghost_button("☆", "즐겨찾기 추가·해제 (Ctrl+D)", self.toggle_bookmark)
-        self.pen_button = ghost_button("형광펜", "선택한 글자나 절에 칠하기")
+        self.pen_button = ghost_button("", "형광펜: 선택한 글자나 절에 칠하기")
+        self.pen_button.setIcon(QIcon(str(_ICONS / "highlighter.svg")))
+        self.pen_button.setIconSize(QSize(18, 18))
         pen_menu = QMenu(self.pen_button)
         self._fill_pen_menu(pen_menu)
         self.pen_button.setMenu(pen_menu)
@@ -181,6 +194,9 @@ class BibleReaderWidget(QWidget):
         layout.addWidget(self.title_label)
         layout.addWidget(self.status_label)
         layout.addWidget(self.verse_list, 1)
+        deselect = QShortcut(QKeySequence("Esc"), self, self.clear_selection)
+        deselect.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.deselect_shortcut = deselect
         if self._compact:
             for widget in (self.search_input, self.star_button, self.pen_button, self.parallel_button, self.display_button):
                 widget.setVisible(False)
@@ -198,10 +214,36 @@ class BibleReaderWidget(QWidget):
 
     # -- highlights and bookmarks ----------------------------------------
     def _fill_pen_menu(self, menu: QMenu) -> None:
+        """A row of colour swatches, then the eraser."""
+        row = QWidget(menu)
+        row.setStyleSheet("background: transparent;")
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(12, 6, 12, 6)
+        layout.setSpacing(8)
+        swatches = {}
         for color, label in HIGHLIGHT_COLORS.items():
-            menu.addAction(label, lambda color=color: self.highlight(color))
-        menu.addSeparator()
-        menu.addAction("지우기", lambda: self.highlight(None))
+            swatch = swatches[color] = QPushButton(row)
+            swatch.setFixedSize(34, 22)
+            swatch.setCursor(Qt.CursorShape.PointingHandCursor)
+            swatch.setToolTip(label)
+            swatch.setAccessibleName(f"{label} 형광펜")
+            swatch.clicked.connect(lambda _=False, color=color: (menu.close(), self.highlight(color)))
+            layout.addWidget(swatch)
+
+        def paint() -> None:  # on opening, as the theme may have changed since
+            for color, swatch in swatches.items():
+                swatch.setStyleSheet(
+                    f"QPushButton {{ background: {paint_of(color, self.verse_list.theme)}; min-width: 0; padding: 0;"
+                    " border: 1px solid rgba(128, 128, 128, 90); border-radius: 7px; min-height: 0; }"
+                    "QPushButton:hover, QPushButton:focus { border: 2px solid #8A8A8F; }"
+                )
+
+        menu.aboutToShow.connect(paint)
+        paint()
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(row)
+        menu.addAction(action)
+        menu.addAction("형광펜 지우기", lambda: self.highlight(None))
 
     def highlight(self, color: str | None) -> None:
         """Paint the dragged words, or else the selected verses; ``None`` erases."""
@@ -227,10 +269,12 @@ class BibleReaderWidget(QWidget):
                     self.book_id, self.chapter, place.verse, translation_id, start, end, color,
                     shown[start:end] if end else shown,
                 ))
+        self.apply_marks()  # the selection stays, to try another colour or erase
+        self.study_changed.emit()
+
+    def clear_selection(self) -> None:
         self.verse_list.clear_text_selection()
         self.verse_list.clearSelection()
-        self.apply_marks()
-        self.study_changed.emit()
 
     def toggle_bookmark(self) -> None:
         if self._study is None or self.showing_results or self.chapter is None:
@@ -271,7 +315,8 @@ class BibleReaderWidget(QWidget):
             self.verse_list.setCurrentItem(item)
         menu = QMenu(self)
         if self._study is not None:
-            self._fill_pen_menu(menu.addMenu("형광펜"))
+            self._fill_pen_menu(menu)
+            menu.addSeparator()
             menu.addAction("즐겨찾기 추가·해제", self.toggle_bookmark)
         menu.addAction("말씀 복사", self.copy_selection)
         menu.addAction("이 구절로 새 노트", self.new_memo_requested.emit)
@@ -285,7 +330,9 @@ class BibleReaderWidget(QWidget):
         self._translations = list(self._service.translations())
         for translation in self._translations:
             self.translation_combo.addItem(translation.name, translation.translation_id)
-        self.translation_combo.setCurrentIndex(max(self.translation_combo.findData(current), 0))
+        self.translation_combo.setCurrentIndex(
+            max(self.translation_combo.findData(current or DEFAULT_TRANSLATION), 0)
+        )
         self.translation_combo.blockSignals(False)
         self.parallel_button.setVisible(len(self._translations) > 1 and not self._compact)
         self._offer_parallel()
@@ -550,7 +597,7 @@ class BibleReaderWidget(QWidget):
         if self.chapter is None:
             self.title_label.setText("")
             self.reference_button.setText("책 선택 ▾")
-            self.status_label.setText("허가된 성경 데이터가 아직 없습니다. ‘데이터 → 성경 본문 설치’에서 설치하세요.")
+            self.status_label.setText("허가된 성경 데이터가 아직 없습니다. ‘설정 → 데이터 → 기본 데이터 가져오기’로 받으세요.")
             return
         verses = self._service.verses(translation_id, book_id, self.chapter)
         self.title_label.setText(f"{self.book_name(book_id)} {self.chapter}장")

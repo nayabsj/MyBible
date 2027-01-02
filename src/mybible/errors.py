@@ -19,3 +19,15 @@ class QTSourceChangedError(MyBibleError):
 
 class BackupError(MyBibleError):
     """Raised when a backup cannot be created or safely restored."""
+
+
+class DriveError(MyBibleError):
+    """Raised when Google sign-in or a Drive request fails."""
+
+
+class DriveLoginRequired(DriveError):
+    """Raised when the user has to sign in (again)."""
+
+
+class ContentInstallError(MyBibleError):
+    """Raised when a base data archive cannot be used."""

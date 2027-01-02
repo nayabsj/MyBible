@@ -12,17 +12,18 @@ from typing import Callable
 
 import markdown
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSplitter,
+    QComboBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSplitter,
     QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from mybible.application.qt import QTService
 from mybible.domain.bible import BibleReference, BibleVerse, split_headings
-from mybible.domain.qt import QTDocument
+from mybible.domain.qt import QT_CATEGORIES, QTDocument
 from mybible.errors import MyBibleError, QTSourceChangedError
 from mybible.ui.screens.bible_reader import ghost_button
+from mybible.ui.themes.tokens import CATEGORY_COLORS
 from mybible.ui.screens.markdown_web_editor import MarkdownWebEditor, is_supported, repair_tables
 
 _SAVE_ERRORS = (OSError, UnicodeError, sqlite3.Error, MyBibleError)
@@ -62,6 +63,18 @@ def _preview_html(text: str) -> str:
     return _TASK.sub(lambda m: m[1] + ("☐ " if m[2] == " " else "☑ "), html)
 
 
+def _swatch(color: str) -> QIcon:
+    pixmap = QPixmap(36, 36)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color))
+    painter.drawRoundedRect(3, 3, 30, 30, 9, 9)
+    painter.end()
+    return QIcon(pixmap)
+
+
 def _normalized(text: str) -> str:
     """Line endings as QTextEdit reports them."""
     return text.replace("\r\n", "\n").replace("\r", "\n")
@@ -72,6 +85,7 @@ class QTEditorWidget(QWidget):
     reference_activated = Signal(BibleReference)
     full_requested = Signal()
     back_requested = Signal()
+    close_requested = Signal()
 
     def __init__(
         self,
@@ -102,6 +116,12 @@ class QTEditorWidget(QWidget):
         self._rich_loaded = ""  # text handed to the rich editor
 
         self.title_input, self.tags_input = QLineEdit(), QLineEdit()
+        self.category_combo = QComboBox()
+        for key, label in QT_CATEGORIES.items():
+            self.category_combo.addItem(_swatch(CATEGORY_COLORS[key]), label, key)
+        self.category_combo.setToolTip("노트 분류")
+        self.category_combo.setAccessibleName("노트 분류")
+        self.category_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.markdown_input, self.preview = QTextEdit(), QTextBrowser()
         self.title_input.setPlaceholderText("제목")
         self.tags_input.setPlaceholderText("태그 (쉼표로 구분)")
@@ -112,6 +132,9 @@ class QTEditorWidget(QWidget):
         self.status = QLabel()
         self.status.setProperty("role", "secondary")
         self.status.setWordWrap(True)
+        self.selection_label = QLabel()
+        self.selection_label.setProperty("role", "secondary")
+        self.selection_label.setWordWrap(True)
         self.reference_label = QLabel()
         self.reference_label.setProperty("role", "secondary")
         self.reference_label.setWordWrap(True)
@@ -131,6 +154,7 @@ class QTEditorWidget(QWidget):
         self.preview_button.toggled.connect(lambda _: self._apply_layout())
         self.back_button = ghost_button("← 성경으로", "성경 본문 화면으로 돌아가기", self.back_requested.emit)
         self.edit_button = ghost_button("간단 수정", "여기에서 Markdown 원문 수정", self.start_editing)
+        self.close_button = ghost_button("✕", "노트 편집 닫기 (작성 중인 내용은 남습니다)", self.close_requested.emit)
         self.full_button = ghost_button("전체 편집", "창 전체에서 서식 편집", self.full_requested.emit)
 
         # Markdown marks for the source box; the full editor has its own toolbar.
@@ -158,8 +182,10 @@ class QTEditorWidget(QWidget):
 
         header = QHBoxLayout()
         header.addWidget(self.back_button)
+        header.addWidget(self.category_combo)
         header.addWidget(self.title_input, 1)
         header.addWidget(self.save_button)
+        header.addWidget(self.close_button)
         reference_row = QHBoxLayout()
         for button in (self.link_button, self.quote_button, self.unlink_button, self.open_button):
             reference_row.addWidget(button)
@@ -177,6 +203,7 @@ class QTEditorWidget(QWidget):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.addLayout(header)
         layout.addWidget(self.tags_input)
+        layout.addWidget(self.selection_label)
         layout.addWidget(self.reference_label)
         layout.addLayout(reference_row)
         layout.addWidget(self.format_bar)
@@ -189,6 +216,7 @@ class QTEditorWidget(QWidget):
         self._timer.timeout.connect(self._render)
         self.title_input.textEdited.connect(lambda _: self._mark_dirty())
         self.tags_input.textEdited.connect(lambda _: self._mark_dirty())
+        self.category_combo.activated.connect(lambda _: self._mark_dirty())  # the user's picks only
         self.markdown_input.textChanged.connect(self._queue_preview)
         shortcut = QShortcut(QKeySequence.StandardKey.Save, self, lambda: self.save())
         shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -261,12 +289,15 @@ class QTEditorWidget(QWidget):
         if self.rich is not None:
             self.rich.setVisible(rich)
         self.back_button.setVisible(full)
+        self.close_button.setVisible(not full)  # the full editor goes back instead
         self.preview_button.setVisible(self._compact and not viewing)
         self.edit_button.setVisible(viewing)
         self.full_button.setVisible(viewing)
         self.save_button.setVisible(not viewing)
         for button in (self.link_button, self.quote_button, self.unlink_button):
             button.setVisible(not viewing)
+        self.selection_label.setVisible(not viewing)
+        self.category_combo.setEnabled(not viewing)
         self.title_input.setReadOnly(viewing)
         self.tags_input.setReadOnly(viewing)
 
@@ -367,8 +398,12 @@ class QTEditorWidget(QWidget):
         menu.exec(self.open_button.mapToGlobal(self.open_button.rect().bottomLeft()))
 
     def _show_references(self) -> None:
+        def names(references):
+            return " · ".join(self._format_reference(r) for r in references)
+
+        self.selection_label.setText(f"선택 구절: {names(self._selection) or '없음 (본문에서 절을 클릭)'}")
         self.reference_label.setText(
-            " · ".join(self._format_reference(r) for r in self.references) or "연결된 성경 구절 없음"
+            f"연결됨: {names(self.references)}" if self.references else "연결된 성경 구절 없음"
         )
         self.link_button.setEnabled(bool(self._selection))
         self.quote_button.setEnabled(bool(self._selection) and self._verse_texts is not None)
@@ -380,13 +415,15 @@ class QTEditorWidget(QWidget):
         self.qt_id, self._source = document.qt_id, document.markdown
         self.references = document.references
         self._editing = False
+        self.category_combo.setCurrentIndex(self.category_combo.findData(document.category))
         self._fill(document.title, ", ".join(document.tags), document.markdown)
-        self._set_status("저장 완료", "success")
+        self._show_saved(document)
 
     def new_document(self) -> None:
         self.qt_id, self._source = None, None
         self.references = self._selection
         self._editing = True
+        self.category_combo.setCurrentIndex(0)
         self._fill("", "", "")
         self._set_status("저장되지 않음")
 
@@ -431,10 +468,13 @@ class QTEditorWidget(QWidget):
         # An unedited body is written back byte for byte, line endings included.
         if self._source is not None and body == _normalized(self._source):
             body = self._source
+        self._set_status("저장 중…")
+        self.status.repaint()  # saving blocks the event loop
         try:
             document = self._service.save(
                 markdown=body, title=self.title_input.text(), references=self.references,
                 tags=tags, qt_id=self.qt_id, expected_source=self._source,
+                category=self.category_combo.currentData(),
             )
         except QTSourceChangedError:
             self._set_status("저장 실패: 파일이 앱 밖에서 변경되었습니다. 원본은 그대로 두었습니다. ‘새 노트로 저장’을 사용하세요.", "danger")
@@ -448,7 +488,7 @@ class QTEditorWidget(QWidget):
         self.title_input.setText(document.title)
         self.is_dirty = False
         self.copy_button.hide()
-        self._set_status("저장 완료", "success")
+        self._show_saved(document)
         self._editing = False
         self._apply_layout()
         self.saved.emit(document.qt_id)
@@ -466,6 +506,9 @@ class QTEditorWidget(QWidget):
     def _mark_dirty(self) -> None:
         self.is_dirty = True
         self._set_status("저장되지 않음", "warning")
+
+    def _show_saved(self, document: QTDocument) -> None:
+        self._set_status(f"저장 완료 · {document.updated_at.astimezone():%Y-%m-%d %H:%M}", "success")
 
     def _set_status(self, text: str, state: str = "") -> None:
         self.status.setText(text)

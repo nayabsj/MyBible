@@ -305,6 +305,9 @@ class SQLiteDatabase:
         with self.connection() as connection:
             for statement in (*_CONTENT_SCHEMA, *_USER_TABLES):
                 connection.execute(statement)
+            # Notes written before there were categories become general notes.
+            if all(row["name"] != "category" for row in connection.execute("PRAGMA main.table_info(qts)")):
+                connection.execute("ALTER TABLE main.qts ADD COLUMN category TEXT NOT NULL DEFAULT 'note'")
         self._allow_any_edition()
 
     def _allow_any_edition(self) -> None:

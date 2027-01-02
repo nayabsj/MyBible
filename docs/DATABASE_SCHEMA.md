@@ -33,6 +33,7 @@
 - `markdown_path`
 - `title`
 - `visibility` (기본 private)
+- `category` (`qt`·`worship`·`note`. 새 노트는 qt, 분류 도입 전 노트는 note)
 - `status`
 - `plain_text_index`
 - `source_hash` 또는 원본 버전 정보

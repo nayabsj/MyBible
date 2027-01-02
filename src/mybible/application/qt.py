@@ -15,7 +15,7 @@ class QTService:
     def __init__(self, repository: QTRepository) -> None:
         self._repository = repository
 
-    def save(self, *, markdown: str, title: str, references: tuple[BibleReference, ...] = (), tags: tuple[str, ...] = (), qt_id: str | None = None, expected_source: str | None = None) -> QTDocument:
+    def save(self, *, markdown: str, title: str, references: tuple[BibleReference, ...] = (), tags: tuple[str, ...] = (), qt_id: str | None = None, expected_source: str | None = None, category: str | None = None) -> QTDocument:
         """Save user-supplied Markdown only after an explicit UI action."""
         now = datetime.now(UTC)
         existing = self._repository.get(qt_id) if qt_id else None
@@ -23,6 +23,7 @@ class QTService:
             qt_id=qt_id or str(uuid4()), title=title.strip() or "제목 없는 노트", markdown=markdown,
             created_at=existing.created_at if existing else now, updated_at=now,
             visibility=existing.visibility if existing else "private", references=references, tags=tags,
+            category=category or (existing.category if existing else "qt"),
         )
         self._repository.save(document, expected_source)
         return document

@@ -90,6 +90,7 @@ class VideoPlayer(QWidget):
         self.play_button = ghost_button("▶ 낭독", "이 장의 영상 재생 / 정지 (Ctrl+P)", self.toggle)
         self.now_label = QLabel()
         self.now_label.setProperty("role", "secondary")
+        self.now_label.setWordWrap(True)  # a long message must not widen the window
         self.hide_check = QCheckBox("영상 숨기기")
         self.hide_check.setToolTip("화면 없이 소리만 듣습니다")
         self.hide_check.toggled.connect(self._size_screen)

@@ -8,7 +8,7 @@ KJV 본문은 저장소에 들어 있지 않으므로 직접 받아 설치합니
 
 1. [KJV.txt 내려받기](https://raw.githubusercontent.com/nigelmsipa/public-domain-bibles/master/KJV.txt)
    (링크를 마우스 오른쪽 버튼으로 눌러 '다른 이름으로 링크 저장'). 파일 정보: [GitHub 페이지](https://github.com/nigelmsipa/public-domain-bibles/blob/master/KJV.txt)
-2. 앱에서 `설정 → 데이터 → KJV 본문 설치…`를 누르고 받은 파일을 선택합니다.
+2. 본문 설치 메뉴는 앱에서 없앴습니다. 가족은 `설정 → 데이터 → 기본 데이터 가져오기…`로 받고, 관리자가 새 본문을 넣을 때는 `storage/bible_import.py`의 `install_kjv`를 사용합니다.
 3. 본문 위의 `대조 보기` 버튼을 누르면 두 번역을 나란히 볼 수 있습니다. 대조할 한글 본문이 먼저 설치되어 있어야 합니다.
 
 - 파일 형식: UTF-8, 한 줄에 한 절 (`Genesis 1:1<탭>본문`), 66권 전체. 다른 형식의 파일은 설치되지 않습니다.

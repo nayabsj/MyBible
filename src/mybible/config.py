@@ -47,6 +47,11 @@ class AppPaths:
     def documents(self) -> Path:
         return self.database.parent / "documents"
 
+    @property
+    def google_client(self) -> Path:
+        """The OAuth client file from Google Cloud; kept outside the source tree."""
+        return self.root / "google-client.json"
+
     def ensure_directories(self) -> None:
         """Create application directories without creating or modifying QT files."""
         for directory in (self.database.parent, self.qt_markdown, self.backups, self.logs):

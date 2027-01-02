@@ -1,6 +1,6 @@
 [project]
 name = "mybible"
-version = "0.1.0"
+version = "0.2.4"
 description = "A local-first personal Bible study platform"
 requires-python = ">=3.12"
 
@@ -15,7 +15,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-"mybible.ui" = ["editor/*"]
+"mybible.ui" = ["editor/*", "themes/icons/*"]
 "mybible.storage" = ["default_videos.csv", "default_plan_365.txt", "default_plan_17weeks.txt"]
 
 [tool.pytest.ini_options]
