@@ -37,7 +37,11 @@ class ContentSummary:
 
 
 class ContentInstaller:
-    def __init__(self, database: SQLiteDatabase, backup_dir: Path, client_file: Path | None = None) -> None:
+    def __init__(
+        self, database: SQLiteDatabase, backup_dir: Path, client_file: Path | None = None,
+        default_source: str | None = None,
+    ) -> None:
+        self._default_source = default_source  # the fixed base data file
         self._database = database
         self._backup_dir = Path(backup_dir)
         self._client_file = Path(client_file) if client_file else None
@@ -52,7 +56,8 @@ class ContentInstaller:
             data = json.loads(self._source_file.read_text("utf-8"))
             return str(data["file_id"]), str(data["modified"])
         except (OSError, ValueError, KeyError, TypeError):
-            return None
+            # Data that did not come through the link: which version it is, is unknown.
+            return (self._default_source, "") if self._default_source else None
 
     @property
     def _source_file(self) -> Path:

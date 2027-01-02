@@ -12,6 +12,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from mybible.application.bible_reader import BibleReaderService
+from mybible import links
 from mybible.storage.data_location import locate
 from mybible.storage.backup import BackupService
 from mybible.storage.bible_repository import SQLiteBibleRepository
@@ -23,7 +24,7 @@ from mybible.storage.study_repository import StudyRepository
 from mybible.application.qt import QTService
 from mybible.application.drive_sync import DriveSync
 from mybible.application.app_update import AppUpdater
-from mybible.storage.google_drive import GoogleDrive
+from mybible.storage.google_drive import GoogleDrive, file_id_from_link
 from mybible.storage.content_install import ContentInstaller
 from mybible.storage.database import SQLiteDatabase
 from mybible.storage.legacy import adopt_legacy_database
@@ -90,9 +91,10 @@ def main() -> int:
                         hymns=HymnRepository(database),
                         study=StudyRepository(database), documents=paths.documents,
                         reading=reading, drive=drive,
-                        content=ContentInstaller(database, paths.backups, paths.google_client),
+                        content=ContentInstaller(database, paths.backups, paths.google_client,
+                                               default_source=file_id_from_link(links.BASE_DATA_ZIP)),
                         updater=AppUpdater(drive.drive, database, paths.root / "updates",
-                                           bundled=paths.root / "update-source.json"))
+                                           default_source=links.UPDATE_INSTALLER_ID))
     window.show()
     if location.copied_from:
         QMessageBox.information(

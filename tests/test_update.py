@@ -13,10 +13,11 @@ from pathlib import Path
 import pytest
 
 import mybible
+from mybible import links
 from mybible.application.app_update import AppUpdater
 from mybible.errors import DriveError
 from mybible.storage.database import SQLiteDatabase
-from mybible.storage.google_drive import GoogleDrive
+from mybible.storage.google_drive import GoogleDrive, file_id_from_link
 
 
 class FakeDrive:
@@ -179,14 +180,14 @@ def test_about_shows_the_version_and_offers_a_check_only_when_signed_in(qtbot, t
     assert window.about_box()[1] is None
 
 
-def test_the_link_the_installer_brought_is_used_until_one_is_entered(tmp_path: Path) -> None:
+def test_the_fixed_installer_is_used_until_another_link_is_entered(tmp_path: Path) -> None:
     database = SQLiteDatabase(tmp_path / "user.db")
     database.migrate()
-    bundled = tmp_path / "installed-update-source.json"  # beside the program, not in data
-    bundled.write_text(json.dumps({"file_id": "from-the-installer"}), "utf-8")
-    updater = AppUpdater(FakeDrive(tmp_path / "drive"), database, tmp_path / "updates", "0.2.0", bundled=bundled)
-    assert updater.source() == "from-the-installer"
+    updater = AppUpdater(FakeDrive(tmp_path / "drive"), database, tmp_path / "updates", "0.2.0",
+                         default_source=links.UPDATE_INSTALLER_ID)
+    assert updater.source() == links.UPDATE_INSTALLER_ID
     assert updater.set_source("https://drive.google.com/file/d/typed-by-hand-id/view")
     assert updater.source() == "typed-by-hand-id"
     updater.forget_source()
-    assert updater.source() == "from-the-installer"
+    assert updater.source() == links.UPDATE_INSTALLER_ID
+    assert file_id_from_link(links.BASE_DATA_ZIP)

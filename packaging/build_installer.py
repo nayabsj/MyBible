@@ -3,8 +3,7 @@
 Needs PyInstaller in the virtual environment and Inno Setup 6.  If this computer
 has a google-client.json, beside the installed MyBible or else in
 %LOCALAPPDATA%\\MyBible, it goes into the installer, never into the repository;
-pass --no-client to leave it out.  The update link this computer uses
-(update-source.json) goes in too, so that the others do not have to enter it.
+pass --no-client to leave it out.
 """
 
 from __future__ import annotations
@@ -42,29 +41,6 @@ def _client_file() -> Path | None:
     return next((f / "google-client.json" for f in folders if f and (f / "google-client.json").is_file()), None)
 
 
-def _update_source() -> Path | None:
-    """The link entered in "업데이트 확인" on this computer, if any."""
-    installed = _installed_folder()
-    folders = [installed / "data", installed] if installed else []
-    folders.append(LOCAL / "MyBible" / "data")
-    return next((f / "update-source.json" for f in folders if (f / "update-source.json").is_file()), None)
-
-
-# Chromium's menus and messages; the app is used in Korean.
-_KEPT_LOCALES = {"ko.pak", "en-US.pak", "en-GB.pak"}
-
-
-def _prune(app: Path) -> int:
-    """Drop what PySide6 brings that a user never loads; returns the bytes saved."""
-    pyside = app / "_internal" / "PySide6"
-    unused = [*pyside.glob("resources/*.debug.pak"), *pyside.glob("resources/qtwebengine_devtools_resources.pak")]
-    unused += [f for f in pyside.glob("translations/qtwebengine_locales/*.pak") if f.name not in _KEPT_LOCALES]
-    saved = sum(f.stat().st_size for f in unused)
-    for file in unused:
-        file.unlink()
-    return saved
-
-
 def _compiler() -> str:
     found = shutil.which("ISCC")
     for base in (LOCAL / "Programs", Path(r"C:\Program Files (x86)"), Path(r"C:\Program Files")):
@@ -96,10 +72,6 @@ def main() -> None:
     client = None if "--no-client" in sys.argv else _client_file()
     if client:
         command.insert(1, f"/DClientFile={client}")
-    source = _update_source()
-    if source:
-        command.insert(1, f"/DUpdateSource={source}")
-    print(f"update link: {source or 'none - each computer has to enter it'}")
     subprocess.run(command, check=True)
 
 

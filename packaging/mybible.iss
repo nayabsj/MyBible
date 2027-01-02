@@ -34,15 +34,10 @@ Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 ; Running the built app leaves data beside it, which must never be shipped.
-Source: "..\dist\MyBible\*"; DestDir: "{app}"; Excludes: "\data,\data.partial,\webview2,\logs,\updates,\google-client.json,\update-source.json"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\dist\MyBible\*"; DestDir: "{app}"; Excludes: "\data,\data.partial,\webview2,\logs,\updates,\google-client.json"; Flags: recursesubdirs createallsubdirs ignoreversion
 #ifdef ClientFile
 ; Lets a new computer sign in to Google.  Give the installer to family only.
 Source: "{#ClientFile}"; DestDir: "{app}"; DestName: "google-client.json"; Flags: onlyifdoesntexist uninsneveruninstall
-#endif
-
-#ifdef UpdateSource
-; Where new versions are looked for, so that nobody has to type a link.
-Source: "{#UpdateSource}"; DestDir: "{app}"; DestName: "update-source.json"; Flags: ignoreversion
 #endif
 
 [Icons]

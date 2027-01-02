@@ -120,3 +120,12 @@ def test_개역개정_opens_first_until_another_is_chosen(qtbot, tmp_path: Path)
     window = MainWindow(BibleReaderService(bible))
     qtbot.addWidget(window)
     assert window.reader.translation_combo.currentData() == "kor-krv-user"
+
+
+def test_data_that_did_not_come_through_the_link_still_follows_the_fixed_file(tmp_path: Path) -> None:
+    database = SQLiteDatabase(tmp_path / "user.db")
+    database.migrate()
+    installer = ContentInstaller(database, tmp_path / "backups", default_source="fixed-file-id")
+    assert installer.source() == ("fixed-file-id", "")
+    installer.remember_source("another-file-id", "2027-01-02T00:00:00Z")
+    assert installer.source() == ("another-file-id", "2027-01-02T00:00:00Z")

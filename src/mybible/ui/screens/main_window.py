@@ -42,7 +42,7 @@ from mybible.ui.screens.sidebar import Sidebar
 from mybible.ui.screens.video_player import VideoPlayer, create_web_view
 from mybible.ui.screens.workspace import BibleWorkspace
 from mybible.ui.screens.update_panel import UpdateController
-from mybible import __version__
+from mybible import __version__, links
 from mybible.ui.themes import apply_theme
 
 _OPTIONS = ("show_headings", "show_numbers", "show_highlights", "show_memos")
@@ -702,8 +702,8 @@ class MainWindow(QMainWindow):
             drive=self._drive_sync.drive if self._drive_sync is not None else None,
         )
         self.stop_narration()
-        if link:
-            dialog.link_input.setText(link)
+        dialog.link_input.setText(link or links.BASE_DATA_ZIP)
+        if link:  # an update that was already agreed to starts by itself
             QTimer.singleShot(0, dialog.fetch)
         if dialog.exec() != ContentSetupDialog.DialogCode.Accepted:
             return

@@ -63,13 +63,13 @@ class Release:
 class AppUpdater:
     def __init__(
         self, drive: GoogleDrive, database: SQLiteDatabase, folder: Path, current: str = __version__,
-        bundled: Path | None = None,
+        default_source: str | None = None,
     ) -> None:
         self.drive = drive
         self._database = database
         self._folder = Path(folder)
         self.current = current
-        self._bundled = bundled  # the link the installer brought
+        self._default = default_source  # the fixed installer file
 
     # -- which file --------------------------------------------------------
     @property
@@ -77,14 +77,13 @@ class AppUpdater:
         return self._database.path.with_name("update-source.json")
 
     def source(self) -> str | None:
-        """The installer's file id: entered here, else brought by the installer or the base data."""
-        for path in (self._source_file, self._bundled):
-            if path is None:
-                continue
-            try:
-                return str(json.loads(path.read_text("utf-8"))["file_id"])
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
+        """The installer's file id: entered here, else the fixed one, else from the base data."""
+        try:
+            return str(json.loads(self._source_file.read_text("utf-8"))["file_id"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        if self._default:
+            return self._default
         with self._database.connection() as connection:
             row = connection.execute("SELECT value FROM content.content_info WHERE key = ?", (_KEY,)).fetchone()
         return row["value"] if row else None

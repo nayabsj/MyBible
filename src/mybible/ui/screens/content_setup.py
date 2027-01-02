@@ -59,7 +59,7 @@ class ContentSetupDialog(QDialog):
         later.clicked.connect(self.reject)
 
         step_one = QLabel(
-            "전달받은 링크를 붙여 넣고, 공유받은 Google 계정으로 로그인하면 자동으로 받아 설치합니다."
+            "공유받은 Google 계정으로 로그인하면 자동으로 받아 설치합니다."
         )
         step_two = QLabel("또는 이미 내려받은 ZIP 파일을 선택합니다.")
         if self._drive is None:  # without the client file there is no signing in
